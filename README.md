@@ -13,16 +13,20 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for a full breakdown of the agent design,
 ### Prerequisites
 
 - A [Cloudflare account](https://dash.cloudflare.com/sign-up) (free tier works) with
-  [AI Gateway credits](https://developers.cloudflare.com/ai-gateway/) for the built-in agents' model
+  [AI Gateway credits](https://developers.cloudflare.com/ai-gateway/features/unified-billing/)
+  loaded for the built-in agents' model
 - Node.js >= 26
 - A Slack workspace where you can install apps
 
 > **The built-in agents' model is an AI Gateway catalog slug, not a Workers AI model.**
-> `CHAT_MODEL` in [`src/config.ts`](src/config.ts) is `openai/gpt-6-luna`, which AI Gateway
-> bills to the account's credit balance; a paid Workers plan does nothing for it. The
-> `default` gateway must not have **Require provider credentials** switched on with no key
-> stored for the provider, or every call is refused with `400`, nor **Authenticated Gateway**,
-> or every call is refused with `401`: the binding sends no gateway token.
+> `CHAT_MODEL` in [`src/config.ts`](src/config.ts) is `openai/gpt-6-luna`. With no OpenAI
+> key stored on the gateway, AI Gateway serves it through
+> [Unified Billing](https://developers.cloudflare.com/ai-gateway/features/unified-billing/)
+> and deducts the account's prepaid credits; a paid Workers plan does nothing for it. So the
+> `default` gateway must not have **Require provider credentials** switched on without a key
+> stored for OpenAI, or every call is refused with `400` (error `2044`). **Authenticated
+> Gateway** can stay on: calls through the `AI` binding are pre-authenticated within the
+> account and need no gateway token.
 
 ### 1. Use this template
 
