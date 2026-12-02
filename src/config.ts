@@ -1,4 +1,3 @@
-import type { WorkersAIModelOptions } from "@dynamicagents/core/model";
 import type { Reconcile } from "@dynamicagents/core/workflow";
 
 /** Name of the Slack channel whose members are org-level admins. */
@@ -8,38 +7,34 @@ export const ORG_ADMIN_CHANNEL_NAME = "da-org-admin";
  * The one chat model every in-repo agent runs on, and the reasoning budget that
  * belongs to that model. Must support function calling.
  *
+ * The id is an AI Gateway catalog slug, not a Workers AI model: core's
+ * `catalogModel` sends it over the same `AI` binding, and the gateway pays for
+ * it from the account's credit balance or a key stored on the gateway, so no
+ * provider key lives in this Worker. It replaced `@cf/zai-org/glm-5.3-flash`,
+ * which Workers AI retired on 2026-11-20 and which failed every built-in turn
+ * from then on.
+ *
  * `reasoningEffort` is paired with its `id` rather than standing alone because it
- * is a property of that model, not a global preference: Cloudflare declares a
- * different `reasoning_effort` enum per model and they do not overlap above
- * `high`.
+ * is a property of that model, not a global preference. It does not travel with
+ * the model: `catalogModel` takes no effort, so each built-in's `beforeTurn` puts
+ * it on the turn as `providerOptions.openai` (`withChatReasoning` in
+ * `src/agents/model.ts`), which the Responses API receives as `reasoning.effort`.
+ * That key is OpenAI's, which is why `satisfies` holds the id to an `openai/*`
+ * slug: another provider's slug would silently run at its default depth. Left to
+ * the default depth, the built-ins have answered registry questions from the
+ * conversation instead of calling the tool that would have checked — so this is
+ * the deepest effort the model offers.
  *
- * **Nothing will tell you when it is wrong.** Workers AI coerces an unknown
- * effort instead of rejecting it: a shared `"medium"` was once aimed at GLM-5.2,
- * whose enum has no `medium` at all, and every AI Gateway request body showed it
- * arriving as `high`. So when you change the model here, read that model's enum
- * off `worker-configuration.d.ts` — `wrangler types` writes one input type per
- * catalog model, and it is the copy that moves when the catalog does — record it
- * in the comment below, and set `reasoningEffort` to the highest that both the
- * model and core's `workersAIModel` accept. Left to the default depth, GLM has
- * answered registry questions from the conversation instead of calling the tool
- * that would have checked.
- *
- * `satisfies` checks the level against both: the model's enum as the generated
- * types declare it, and core's own `low | medium | high` — a generation behind
- * the runtime, which is why `max` is out of reach here even where a model offers
- * it. Core declares that level itself as of 0.17.1, where it used to borrow
- * `workers-ai-provider`'s; the three values are the same, so the check is too.
+ * Compaction runs on the same model but not at this effort: core summarizes
+ * with `reasoning: "none"`, and outside `beforeTurn`.
  */
 export const CHAT_MODEL = {
-  // @cf/zai-org/glm-5.3-flash — reasoning_effort: low | high | max
-  id: "@cf/zai-org/glm-5.3-flash",
-  reasoningEffort: "high"
+  // openai/gpt-6-luna — reasoning effort: none | low | medium | high | xhigh | max
+  id: "openai/gpt-6-luna",
+  reasoningEffort: "max"
 } as const satisfies {
-  id: keyof AiModels;
-  reasoningEffort: NonNullable<
-    AiModels["@cf/zai-org/glm-5.3-flash"]["inputs"]["reasoning_effort"]
-  > &
-    NonNullable<WorkersAIModelOptions["reasoningEffort"]>;
+  id: `openai/${string}`;
+  reasoningEffort: string;
 };
 
 /**

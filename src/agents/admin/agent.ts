@@ -1,4 +1,4 @@
-import type { ThinkModel } from "@cloudflare/think";
+import type { ThinkModel, TurnConfig, TurnContext } from "@cloudflare/think";
 import { StepAgent } from "@dynamicagents/core/agent";
 import type { ContextConfig } from "agents/context";
 import type { LanguageModel, ToolSet } from "ai";
@@ -12,7 +12,7 @@ import {
 import { COMPACT_AFTER_TOKENS, COMPACT_TAIL_TOKENS } from "@/config";
 import { avatarStoreFor } from "../avatar-store";
 import { adminWorkspaceOf, callerKeyOf } from "../identity";
-import { agentModel } from "../model";
+import { agentModel, transientChatError, withChatReasoning } from "../model";
 import { generateAvatar } from "./avatar";
 import { ADMIN_MEMORY, adminSoul } from "./soul";
 import { buildAdminTools, type EndpointVerifier } from "./tools";
@@ -57,6 +57,16 @@ export class AdminStepAgent extends StepAgent<Env> {
       agent: "admin",
       phase: "compaction"
     });
+  }
+
+  /** The turn core configures, at the chat model's reasoning effort. */
+  override async beforeTurn(ctx: TurnContext): Promise<TurnConfig | void> {
+    return withChatReasoning(await super.beforeTurn(ctx));
+  }
+
+  /** A turn the platform cut is continued rather than failed. */
+  override classifyChatError(error: unknown) {
+    return transientChatError(error) ?? super.classifyChatError(error);
   }
 
   override configureContext(): ContextConfig[] {

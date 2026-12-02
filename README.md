@@ -2,7 +2,7 @@
 
 > A Cloudflare Workers template for building Slack-anchored multi-agent systems — receive Slack messages, route them to the right AI agent, and loop responses back.
 
-A production-ready starting point for teams who want to expose AI agents through Slack without managing infrastructure. Built on [Cloudflare Workers](https://developers.cloudflare.com/workers/) and the [Agents SDK](https://developers.cloudflare.com/agents/), with persistent state via Durable Objects and AI powered by [Workers AI](https://developers.cloudflare.com/workers-ai/) (no external API key required).
+A production-ready starting point for teams who want to expose AI agents through Slack without managing infrastructure. Built on [Cloudflare Workers](https://developers.cloudflare.com/workers/) and the [Agents SDK](https://developers.cloudflare.com/agents/), with persistent state via Durable Objects and models reached through [AI Gateway](https://developers.cloudflare.com/ai-gateway/) over the Worker's `AI` binding (no provider API key in the Worker).
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for a full breakdown of the agent design, routing rules, and the planned A2A communication layer.
 
@@ -12,9 +12,21 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for a full breakdown of the agent design,
 
 ### Prerequisites
 
-- A [Cloudflare account](https://dash.cloudflare.com/sign-up) (free tier works)
+- A [Cloudflare account](https://dash.cloudflare.com/sign-up) (free tier works) with
+  [AI Gateway credits](https://developers.cloudflare.com/ai-gateway/features/unified-billing/)
+  loaded for the built-in agents' model
 - Node.js >= 26
 - A Slack workspace where you can install apps
+
+> **The built-in agents' model is an AI Gateway catalog slug, not a Workers AI model.**
+> `CHAT_MODEL` in [`src/config.ts`](src/config.ts) is `openai/gpt-6-luna`. With no OpenAI
+> key stored on the gateway, AI Gateway serves it through
+> [Unified Billing](https://developers.cloudflare.com/ai-gateway/features/unified-billing/)
+> and deducts the account's prepaid credits; a paid Workers plan does nothing for it. So the
+> `default` gateway must not have **Require provider credentials** switched on without a key
+> stored for OpenAI, or every call is refused with `400` (error `2044`). **Authenticated
+> Gateway** can stay on: calls through the `AI` binding are pre-authenticated within the
+> account and need no gateway token.
 
 ### 1. Use this template
 
@@ -169,7 +181,7 @@ ARCHITECTURE.md   # Agent design, routing, and future A2A layer
 ## What's included
 
 - **Slack webhook handler** — URL verification + event routing
-- **Built-in agents** — an admin agent per workspace and an onboarding concierge per DM, running on [`@dynamicagents/core`](https://github.com/dynamicagents/core) and Workers AI (no external API key required)
+- **Built-in agents** — an admin agent per workspace and an onboarding concierge per DM, running on [`@dynamicagents/core`](https://github.com/dynamicagents/core) and OpenAI `gpt-6-luna` through AI Gateway (no provider API key in the Worker)
 - **Task scheduling** — One-time, delayed, and cron-based reminders posted back to Slack
 - **Durable Object persistence** — SQLite-backed state via the Agents SDK
 - **CI/CD** — GitHub Actions sanity check (format + lint + TypeScript) on every push, and automatic deploy to Cloudflare on every green merge to `main`
