@@ -109,7 +109,7 @@ export const hitlRequestSchema = z
       r.questions.every(
         (q) => q.kind !== "choice" || distinct(q.options.map((o) => o.id))
       ),
-    { message: "question ids, and each question's option ids, are distinct" }
+    { error: "question ids, and each question's option ids, are distinct" }
   );
 
 /**
