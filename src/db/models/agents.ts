@@ -170,7 +170,14 @@ export async function agentRenderIdentity(
     displayName: agent.displayName ?? agent.name,
     iconUrl: agent.iconUrl ?? null
   };
-  if (agent.tenantId !== "admin") return row;
+  // Both fields, in the order dispatch routes on them: `kind` decides built-in
+  // or remote, `tenantId` decides *which* built-in (see `isBuiltin` in
+  // `src/a2a/dispatch.ts`). Tenant alone would be the wrong question here — a
+  // tenant id names an agent at *its own* endpoint, registration accepts any
+  // string, and a remote agent whose operator happens to call it `admin` would
+  // then post its replies and its human-in-the-loop prompts under the name and
+  // avatar this deployment's admin chose for itself.
+  if (agent.kind !== "local" || agent.tenantId !== "admin") return row;
 
   const [displayName, iconUrl] = await Promise.all([
     getAdminDisplayName(),

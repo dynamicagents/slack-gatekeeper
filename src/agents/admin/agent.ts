@@ -11,10 +11,39 @@ import {
 } from "@/db/models/app-configs";
 import { COMPACT_AFTER_TOKENS, COMPACT_TAIL_TOKENS } from "@/config";
 import { avatarStoreFor } from "../avatar-store";
+import { callerKeyOf, isAdminKey } from "../identity";
 import { agentModel, transientChatError, withChatReasoning } from "../model";
 import { generateAvatar } from "./avatar";
 import { ADMIN_MEMORY, ADMIN_SOUL } from "./soul";
 import { buildAdminTools, type EndpointVerifier } from "./tools";
+
+/**
+ * Refuse to serve any object but the admin's own.
+ *
+ * Dispatch mints one key and the mounted tenant accepts no other, so every
+ * admin object created from here on is `{origin}#admin`. That says nothing
+ * about the objects that already exist. A task accepted before this release was
+ * accepted as `admin:0` or `admin:1`, and core's task workflow resolves both its
+ * host and its step agent from the `callerKey` it persisted with the task
+ * (`getAgentByName(ns, params.callerKey)`), never back through the edge that
+ * checked it. So a job still in flight at the deploy keeps running inside a
+ * retired object — now against a tool set that is no longer scoped to one
+ * workspace, on behalf of somebody the deploy has just stopped treating as an
+ * admin.
+ *
+ * Hence a check on the one thing the object is sure of: its own name. This is
+ * where the `wsId` getter used to read the workspace off that name, and it is
+ * load-bearing for the same reason it was then — a turn's claim about who it is
+ * for is not evidence, and a durable name is.
+ *
+ * Throwing fails the turn, which is the loud outcome: the task ends, the thread
+ * is told, and no tool has run. Draining before the deploy avoids it entirely.
+ */
+export function assertAdminInstance(name: string): void {
+  if (!isAdminKey(callerKeyOf(name))) {
+    throw new Error(`AdminStepAgent: not the admin instance: ${name}`);
+  }
+}
 
 /**
  * The admin agent (`{origin}#admin`), managing the agent registry from the admin
@@ -63,6 +92,7 @@ export class AdminStepAgent extends StepAgent<Env> {
   }
 
   override getTools(): ToolSet {
+    assertAdminInstance(this.name);
     return {
       ...super.getTools(),
       ...buildAdminTools({

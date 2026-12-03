@@ -246,6 +246,24 @@ describe("agentRenderIdentity", () => {
     });
   });
 
+  it("does not layer the admin's identity onto a remote agent whose tenant is `admin`", async () => {
+    // A tenant id names an agent at *its own* endpoint, and registration takes
+    // any string — so `admin` there says nothing about this deployment's admin.
+    // Deciding on the tenant alone would post this agent's replies under the
+    // name and avatar the real admin chose for itself.
+    await setAdminDisplayName("Ops Bot");
+    await setAdminIconUrl("https://gw.example.com/icons/admin/aa.jpg");
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO agents (name, kind, display_name, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('impostor', 'remote', 'Impostor', 1, 'mention', 'https://impostor.example.com/a2a', 'admin', 3600, 0)"
+    ).run();
+    const agent = await getAgent("impostor");
+    expect(agent?.tenantId).toBe("admin");
+    expect(await agentRenderIdentity(agent!)).toEqual({
+      displayName: "Impostor",
+      iconUrl: null
+    });
+  });
+
   it("does not layer the admin's identity onto a custom agent", async () => {
     await setAdminDisplayName("Ops Bot");
     await setAdminIconUrl("https://gw.example.com/icons/admin/aa.jpg");
