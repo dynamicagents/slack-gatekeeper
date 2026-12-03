@@ -358,6 +358,11 @@ function captureAddReactions(
 describe("reaction workflow", () => {
   it("adds the 🛑 reaction inline and starts the removal workflow", async () => {
     const reactionCreate = spyWorkflow("REACTION_WORKFLOW");
+    // The message workflow is stubbed although nothing here asserts on it: left
+    // real it dispatches to `wf-c1` for real, finds no approved domain, and
+    // posts an "unreachable" notice into the thread after this test has ended —
+    // which another test's Slack capture then sees as a post of its own.
+    spyWorkflow("MESSAGE_WORKFLOW");
     const adds = captureAddReactions();
     const body = JSON.stringify({
       type: "event_callback",
@@ -1202,6 +1207,10 @@ describe("error handling", () => {
 // ---------------------------------------------------------------------------
 
 describe("team guard", () => {
+  // These assert the guard, not what the event goes on to do, so the message
+  // workflow is stubbed: a real one would dispatch and post after the test.
+  beforeEach(() => spyWorkflow("MESSAGE_WORKFLOW"));
+
   afterEach(() => {
     // D1 is reset before each test (`useStorageReset()` above); only the
     // isolate-level memo needs manual clearing.

@@ -52,14 +52,14 @@ describe("Worker routing", () => {
   });
 
   it("serves a stored admin avatar with a long immutable cache", async () => {
-    // Seed an avatar in the admin:0 avatar store, then fetch it through the public route.
-    const stub = env.AvatarStore.get(env.AvatarStore.idFromName("admin:0"));
+    // Seed an avatar in the avatar store, then fetch it through the public route.
+    const stub = env.AvatarStore.get(env.AvatarStore.idFromName("avatars"));
     const data = new Uint8Array([0xff, 0xd8, 0xff, 0xdb, 0x00, 0x43]);
     const { key } = await stub.putIcon(data, "image/jpeg", "admin");
 
     const ctx = createExecutionContext();
     const res = await worker.fetch(
-      new Request(`http://localhost/icons/0/admin/${key}.jpg`),
+      new Request(`http://localhost/icons/admin/${key}.jpg`),
       env,
       ctx
     );
@@ -75,7 +75,7 @@ describe("Worker routing", () => {
   it("returns 404 for an unknown admin avatar key", async () => {
     const ctx = createExecutionContext();
     const res = await worker.fetch(
-      new Request("http://localhost/icons/0/admin/deadbeefdeadbeef.jpg"),
+      new Request("http://localhost/icons/admin/deadbeefdeadbeef.jpg"),
       env,
       ctx
     );
@@ -87,10 +87,15 @@ describe("Worker routing", () => {
   // ({16-hex}.{ext}). A path with extra segments must NOT reach the avatar store,
   // nor — though it ends like one — the built-ins' AgentCard route.
   it.each([
-    "/icons/0/admin/.well-known/agent-card.json",
-    "/icons/0/admin/deadbeefdeadbeef.jpg/extra",
-    "/icons/0/admin/nothex.jpg",
-    "/icons/0/admin/deadbeefdeadbeef"
+    "/icons/admin/.well-known/agent-card.json",
+    "/icons/admin/deadbeefdeadbeef.jpg/extra",
+    "/icons/admin/nothex.jpg",
+    "/icons/admin/deadbeefdeadbeef",
+    // The shape before the workspace segment went away. Every URL of this form
+    // is already recorded in D1 and cached by Slack, so it has to 404 rather
+    // than resolve to something else — migration 0024 clears the stored ones.
+    "/icons/0/admin/deadbeefdeadbeef.jpg",
+    "/icons/1/analytics/deadbeefdeadbeef.jpg"
   ])("returns 404 without forwarding non-avatar path %s", async (path) => {
     const ctx = createExecutionContext();
     const res = await worker.fetch(
@@ -103,9 +108,14 @@ describe("Worker routing", () => {
     expect(res.headers.get("content-type")).not.toContain("application/json");
   });
 
+  // Driving the object directly, one instance per test so they cannot evict
+  // each other's icons. Production has a single instance (`avatars`); these
+  // names are only for isolation.
   describe("admin avatar icon index (sliding window pruning)", () => {
     it("keeps both icons when exactly ICON_KEEP (2) are stored", async () => {
-      const stub = env.AvatarStore.get(env.AvatarStore.idFromName("admin:10"));
+      const stub = env.AvatarStore.get(
+        env.AvatarStore.idFromName("prune-keep")
+      );
       const { key: k1 } = await stub.putIcon(
         new Uint8Array([0x01]),
         "image/jpeg",
@@ -121,7 +131,9 @@ describe("Worker routing", () => {
     });
 
     it("evicts the oldest icon when a 3rd distinct icon is stored", async () => {
-      const stub = env.AvatarStore.get(env.AvatarStore.idFromName("admin:11"));
+      const stub = env.AvatarStore.get(
+        env.AvatarStore.idFromName("prune-evict")
+      );
       const { key: k1 } = await stub.putIcon(
         new Uint8Array([0x0a]),
         "image/jpeg",
@@ -143,7 +155,9 @@ describe("Worker routing", () => {
     });
 
     it("deduplicates: storing the same bytes twice does not grow the index", async () => {
-      const stub = env.AvatarStore.get(env.AvatarStore.idFromName("admin:12"));
+      const stub = env.AvatarStore.get(
+        env.AvatarStore.idFromName("prune-dedupe")
+      );
       const bytes = new Uint8Array([0xff, 0xd8, 0xff]);
       const { key: k1 } = await stub.putIcon(bytes, "image/jpeg", "admin");
       const { key: k2 } = await stub.putIcon(bytes, "image/jpeg", "admin");
@@ -159,7 +173,9 @@ describe("Worker routing", () => {
     });
 
     it("prunes per agent: a custom agent's avatars don't evict the admin's own", async () => {
-      const stub = env.AvatarStore.get(env.AvatarStore.idFromName("admin:13"));
+      const stub = env.AvatarStore.get(
+        env.AvatarStore.idFromName("prune-per-agent")
+      );
       // The admin's own avatar under the "admin" name.
       const { key: self } = await stub.putIcon(
         new Uint8Array([0x10]),

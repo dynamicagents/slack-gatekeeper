@@ -473,10 +473,10 @@ describe("dispatchToAgent (remote)", () => {
     expect(posts[1].authorization?.startsWith("Bearer ")).toBe(true);
     expect(posts[0].message.contextId).not.toBe(posts[1].message.contextId);
     expect(posts[0].message.contextId).toContain(
-      encodeURIComponent("remote:7:alpha")
+      encodeURIComponent("remote:alpha")
     );
     expect(posts[1].message.contextId).toContain(
-      encodeURIComponent("remote:7:beta")
+      encodeURIComponent("remote:beta")
     );
     // messageId is the deterministic dispatch id — a compact 19-char base36 hash
     // of {eventId}:{instanceKey}, so a retried dispatch is dedupable by the remote
@@ -522,15 +522,15 @@ describe("dispatchToAgent (remote)", () => {
       })
     ]);
 
-    expect(payloadA.sub).toBe("remote:7:alpha");
-    expect(payloadB.sub).toBe("remote:7:beta");
+    expect(payloadA.sub).toBe("remote:alpha");
+    expect(payloadB.sub).toBe("remote:beta");
     expect(payloadA[IDENTITY_CLAIM]).toMatchObject({
-      key: "remote:7:alpha",
+      key: "remote:alpha",
       name: "alpha",
       kind: "remote"
     });
     expect(payloadB[IDENTITY_CLAIM]).toMatchObject({
-      key: "remote:7:beta",
+      key: "remote:beta",
       name: "beta",
       kind: "remote"
     });

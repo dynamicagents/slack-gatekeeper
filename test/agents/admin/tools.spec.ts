@@ -72,13 +72,21 @@ describe("admin tools — agents_create / agents_read", () => {
 
     // The list path shapes rows separately from the by-name lookup, so it needs
     // its own assertion that tenantId — which addresses the agent at its
-    // endpoint — is surfaced too.
+    // endpoint — is surfaced too. It lists the whole registry, built-ins
+    // included: one admin, one registry, nothing to scope a listing by.
     const listed = (await agentsRead({})) as ReadResult;
-    expect(listed.agents).toEqual([
-      expect.objectContaining({
-        name: "tool-agent-a",
-        tenantId: "unregister_agent"
-      })
+    expect(listed.agents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "tool-agent-a",
+          tenantId: "unregister_agent"
+        })
+      ])
+    );
+    expect(listed.agents.map((a) => a.name).sort()).toEqual([
+      "admin",
+      "onboarding",
+      "tool-agent-a"
     ]);
   });
 
@@ -196,7 +204,11 @@ describe("admin tools — agents_create / agents_read", () => {
     // The point of the collapse: an agent row the admin could not previously
     // see — one a second workspace's admin instance had registered — is now
     // readable and writable like any other. Seeded straight into the registry,
-    // as that instance would have left it.
+    // as that instance would have left it: workspace row and all, since D1
+    // enforces the foreign key this release still carries.
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO workspaces (id, name) VALUES (1, 'ws1')"
+    ).run();
     await env.DB.prepare(
       "INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('legacy-ws1-agent', 'remote', 1, 'mention', 'https://example.com/legacy', 'main', 3600, 1)"
     ).run();
@@ -325,7 +337,7 @@ describe("admin tools — per-agent task deadline", () => {
     );
   });
 
-  it("refuses a built-in agent and another workspace's agent", async () => {
+  it("refuses a built-in agent, and an agent that is not registered", async () => {
     const d = deps();
     // Built-ins keep the backfilled hour for good — `requireWritableAgent` is
     // what makes a changed deadline a remote-agent-only affair.
@@ -336,22 +348,12 @@ describe("admin tools — per-agent task deadline", () => {
       DEFAULT_TASK_DEADLINE_SECONDS
     );
 
-    await agentsCreate(d, {
-      name: "dl-deny-agent",
-      a2aEndpoint: "https://example.com/dl-deny-agent",
-      tenantId: "main",
-      notifyOn: "mention"
-    });
-    const outsider = deps();
     expect(
-      await agentsUpdate(outsider, {
-        name: "dl-deny-agent",
+      await agentsUpdate(d, {
+        name: "no-such-agent",
         taskDeadlineSeconds: 60
       })
     ).toHaveProperty("error");
-    expect((await getAgent("dl-deny-agent"))?.taskDeadlineSeconds).toBe(
-      DEFAULT_TASK_DEADLINE_SECONDS
-    );
   });
 });
 
