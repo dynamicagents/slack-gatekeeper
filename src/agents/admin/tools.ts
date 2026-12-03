@@ -6,7 +6,7 @@ import {
   type NotifyOn,
   getAgent,
   getAgentChannels,
-  listAgentsForWorkspace,
+  listAgents,
   listChannelsForAgents,
   registerAgent,
   updateAgent,
@@ -14,22 +14,15 @@ import {
   attachAgentChannel,
   detachAgentChannel
 } from "@/db/models/agents";
-import {
-  ORG_WORKSPACE_ID,
-  getWorkspace,
-  getWorkspaceByAdminChannel,
-  listWorkspaces,
-  createWorkspace,
-  setWorkspaceAdminChannel
-} from "@/db/models/workspaces";
 import { isDmChannel } from "@/router/resolve";
 import {
   getAllowedRemoteAgentDomains,
   setAllowedRemoteAgentDomains,
   getPublicUrl,
+  isAdminChannel,
   setAdminIconUrl,
   setAdminDisplayName
-} from "@/db/models/workspace-configs";
+} from "@/db/models/app-configs";
 // The gatekeeper default a create without a deadline is written with. Its
 // companion figure — the 6-minute delivery grace, below which a deadline is in
 // practice enforced at the grace mark — is prose in the descriptions below
@@ -46,26 +39,25 @@ import {
 } from "./avatar";
 
 /**
- * Admin tools — registry + workspace CRUD on D1. One flat, single-purpose tool
- * per action, grouped by domain prefix: `agents_*` (read/create/update/delete,
- * allow/revoke a channel, regenerate an avatar, plus org-only `agents_domains_*`),
- * `workspace_*` (read + org-only create/set_admin_channel), and `self_*` (the
- * admin's own avatar + display name). No discriminated `operation` — each tool
- * takes a flat schema the model can emit reliably.
+ * Admin tools — registry CRUD on D1. One flat, single-purpose tool per action,
+ * grouped by domain prefix: `agents_*` (read/create/update/delete, allow/revoke
+ * a channel, regenerate an avatar, re-pin a key, and the `agents_domains_*`
+ * allowlist) and `self_*` (the admin's own avatar + display name). No
+ * discriminated `operation` — each tool takes a flat schema the model can emit
+ * reliably.
  *
- * **The channel is the permission.** Whoever can post in a workspace's admin
- * channel may use every tool here, so nothing checks *who* is asking. What is
- * checked is *where*: an instance acts on its own workspace (`wsId`, from the
- * admin channel the turn came through), and the org-only tools
- * (`workspace_create`, `workspace_set_admin_channel`, `agents_domains_*`) exist
- * only on the org instance — `buildAdminTools` builds them there and nowhere
- * else, and each refuses again on any other.
+ * **The channel is the permission.** Whoever can post in the admin channel may
+ * use every tool here, so nothing checks *who* is asking — and nothing checks
+ * *where* either, because there is one admin instance and the only channel it
+ * is ever dispatched from is that one. Three independent checks keep it that
+ * way, none of them here: the router wakes the admin only in the admin channel,
+ * dispatch mints its identity only for that channel, and the mounted tenant
+ * accepts no other identity. Adding a scope check here would be a fourth copy of
+ * a question already answered before a tool can run.
  *
  * Tool *logic* is split from the AI-SDK wiring so it unit-tests without an LLM.
  */
 export interface AdminToolDeps {
-  /** The workspace this admin instance manages (admin:{wsId}). */
-  wsId: number;
   /**
    * Validates a custom agent's endpoint (SSRF policy) and verifies its signed
    * AgentCard, returning the signing identity to pin. Injected so the pure
@@ -80,9 +72,9 @@ export interface AdminToolDeps {
    */
   generateImage?: (prompt: string) => Promise<GeneratedImage>;
   /**
-   * Persist a generated avatar in this workspace's avatar store; returns its
-   * key. `name` is `"admin"` (the admin's own avatar) or a custom agent's name —
-   * icons are pruned per agent.
+   * Persist a generated avatar in the avatar store; returns its key. `name` is
+   * `"admin"` (the admin's own avatar) or a custom agent's name — icons are
+   * pruned per agent.
    */
   storeIcon?: (
     img: GeneratedImage,
@@ -112,7 +104,6 @@ function shape(a: AgentRow, channels: string[]): ToolResult {
     taskDeadlineSeconds: a.taskDeadlineSeconds,
     a2aEndpoint: a.a2aEndpoint,
     tenantId: a.tenantId,
-    workspaceId: a.workspaceId,
     channels
   };
 }
@@ -159,17 +150,16 @@ function ensureValidDeadline(seconds?: number): ToolResult | null {
   return null;
 }
 
-/** Resolve a write target: must exist, belong to this workspace, and be a custom agent. */
+/** Resolve a write target: must exist and be a custom agent. */
 async function requireWritableAgent(
-  deps: AdminToolDeps,
   name: string
 ): Promise<AgentRow | { error: string }> {
   if (RESERVED_NAMES.has(name)) {
     return { error: `"${name}" is a built-in agent and cannot be modified.` };
   }
   const a = await getAgent(name);
-  if (!a || a.workspaceId !== deps.wsId) {
-    return { error: `No agent "${name}" in workspace ${deps.wsId}.` };
+  if (!a) {
+    return { error: `No agent "${name}".` };
   }
   if (a.kind !== "remote") {
     return { error: `"${name}" is a built-in agent and cannot be modified.` };
@@ -177,32 +167,16 @@ async function requireWritableAgent(
   return a;
 }
 
-/** The org-only tools refuse on any instance but the org's. */
-function ensureOrgInstance(
-  deps: AdminToolDeps,
-  what: string
-): ToolResult | null {
-  if (deps.wsId !== ORG_WORKSPACE_ID) {
-    return { error: `${what} is only available to the org admin.` };
-  }
-  return null;
-}
-
 // ---------------------------------------------------------------------------
 // Pure handlers (exported for tests) — return JSON-serializable results.
 // ---------------------------------------------------------------------------
 
-export async function agentsRead(
-  deps: AdminToolDeps,
-  args: { name?: string }
-): Promise<ToolResult> {
+export async function agentsRead(args: { name?: string }): Promise<ToolResult> {
   if (args.name) {
     const a = await getAgent(args.name);
-    return {
-      agents: a && a.workspaceId === deps.wsId ? [await present(a)] : []
-    };
+    return { agents: a ? [await present(a)] : [] };
   }
-  const rows = await listAgentsForWorkspace(deps.wsId);
+  const rows = await listAgents();
   const channelRows = await listChannelsForAgents(rows.map((r) => r.name));
   const byAgent = new Map<string, string[]>();
   for (const { agentName, channelId } of channelRows) {
@@ -262,7 +236,6 @@ export async function agentsCreate(
     // stored row always names the budget it will actually be held to.
     taskDeadlineSeconds:
       args.taskDeadlineSeconds ?? DEFAULT_TASK_DEADLINE_SECONDS,
-    workspaceId: deps.wsId,
     cardSigningJku: verified.pin.cardSigningJku,
     cardSigningKid: verified.pin.cardSigningKid
   });
@@ -288,7 +261,7 @@ export async function agentsUpdate(
   const badDeadline = ensureValidDeadline(args.taskDeadlineSeconds);
   if (badDeadline) return badDeadline;
 
-  const target = await requireWritableAgent(deps, args.name);
+  const target = await requireWritableAgent(args.name);
   if ("error" in target) return target;
   // A re-pointed endpoint is re-verified and must keep the SAME pinned
   // signing identity (Trust-On-First-Use) — a different signer is rejected.
@@ -367,10 +340,9 @@ export async function agentsUpdate(
 export type AgentsAllowChannelArgs = { name: string; channelId: string };
 
 export async function agentsAllowChannel(
-  deps: AdminToolDeps,
   args: AgentsAllowChannelArgs
 ): Promise<ToolResult> {
-  const target = await requireWritableAgent(deps, args.name);
+  const target = await requireWritableAgent(args.name);
   if ("error" in target) return target;
   if (isDmChannel(args.channelId)) {
     return {
@@ -378,14 +350,12 @@ export async function agentsAllowChannel(
         "DM channels are reserved for the onboarding agent and cannot be assigned to custom agents."
     };
   }
-  const adminWs = await getWorkspaceByAdminChannel(args.channelId);
-  if (adminWs) {
-    return { error: "Admin channels cannot be assigned to custom agents." };
+  if (await isAdminChannel(args.channelId)) {
+    return { error: "The admin channel cannot be assigned to custom agents." };
   }
   await attachAgentChannel({
     agentName: args.name,
-    channelId: args.channelId,
-    workspaceId: deps.wsId
+    channelId: args.channelId
   });
   return { ok: true, agent: await present(target) };
 }
@@ -393,10 +363,9 @@ export async function agentsAllowChannel(
 export type AgentsRevokeChannelArgs = { name: string; channelId: string };
 
 export async function agentsRevokeChannel(
-  deps: AdminToolDeps,
   args: AgentsRevokeChannelArgs
 ): Promise<ToolResult> {
-  const target = await requireWritableAgent(deps, args.name);
+  const target = await requireWritableAgent(args.name);
   if ("error" in target) return target;
   await detachAgentChannel(args.name, args.channelId);
   return { ok: true, agent: await present(target) };
@@ -411,7 +380,7 @@ export async function agentsRegenerateAvatar(
   deps: AdminToolDeps,
   args: AgentsRegenerateAvatarArgs
 ): Promise<ToolResult> {
-  const target = await requireWritableAgent(deps, args.name);
+  const target = await requireWritableAgent(args.name);
   if ("error" in target) return target;
   const prompt = buildAgentAvatarPrompt({
     agentName: target.name,
@@ -433,10 +402,9 @@ export type AgentsDeleteArgs = { name: string };
 
 /** Delete a custom agent and its channel mappings. */
 export async function agentsDelete(
-  deps: AdminToolDeps,
   args: AgentsDeleteArgs
 ): Promise<ToolResult> {
-  const target = await requireWritableAgent(deps, args.name);
+  const target = await requireWritableAgent(args.name);
   if ("error" in target) return target;
   await unregisterAgent(args.name);
   return { ok: true, deleted: args.name };
@@ -465,7 +433,7 @@ export async function agentsRepin(
   deps: AdminToolDeps,
   args: AgentsRepinArgs
 ): Promise<ToolResult> {
-  const target = await requireWritableAgent(deps, args.name);
+  const target = await requireWritableAgent(args.name);
   if ("error" in target) return target;
 
   let verified: VerifiedAgentCard;
@@ -498,52 +466,8 @@ export async function agentsRepin(
   };
 }
 
-export async function workspaceRead(
-  deps: AdminToolDeps,
-  args: { id?: number }
-): Promise<ToolResult> {
-  const isOrg = deps.wsId === ORG_WORKSPACE_ID;
-  if (args.id !== undefined) {
-    if (!isOrg && args.id !== deps.wsId)
-      return { error: `This admin can only read workspace ${deps.wsId}.` };
-    const ws = await getWorkspace(args.id);
-    return { workspaces: ws ? [ws] : [] };
-  }
-  if (isOrg) return { workspaces: await listWorkspaces() };
-  const ws = await getWorkspace(deps.wsId);
-  return { workspaces: ws ? [ws] : [] };
-}
-
-export type WorkspaceCreateArgs = { name: string };
-
-export async function workspaceCreate(
-  deps: AdminToolDeps,
-  args: WorkspaceCreateArgs
-): Promise<ToolResult> {
-  const denied = ensureOrgInstance(deps, "Workspace management");
-  if (denied) return denied;
-
-  const ws = await createWorkspace({ name: args.name });
-  return { ok: true, workspace: ws };
-}
-
-export type WorkspaceSetAdminChannelArgs = { id: number; channelId: string };
-
-async function workspaceSetAdminChannel(
-  deps: AdminToolDeps,
-  args: WorkspaceSetAdminChannelArgs
-): Promise<ToolResult> {
-  const denied = ensureOrgInstance(deps, "Workspace management");
-  if (denied) return denied;
-
-  if (!(await getWorkspace(args.id)))
-    return { error: `Workspace ${args.id} not found.` };
-  await setWorkspaceAdminChannel(args.id, args.channelId);
-  return { ok: true, workspace: await getWorkspace(args.id) };
-}
-
 // ---------------------------------------------------------------------------
-// agents_domains — org-only allow-list of domains for remote (custom) agents.
+// agents_domains — the allow-list of domains for remote (custom) agents.
 // ---------------------------------------------------------------------------
 
 /**
@@ -585,12 +509,7 @@ function normalizeAgentDomain(
   return { domain };
 }
 
-export async function agentsDomainsList(
-  deps: AdminToolDeps
-): Promise<ToolResult> {
-  const denied = ensureOrgInstance(deps, "Remote agent domain management");
-  if (denied) return denied;
-
+export async function agentsDomainsList(): Promise<ToolResult> {
   return {
     approvedDomains: await getAllowedRemoteAgentDomains(),
     note:
@@ -599,13 +518,9 @@ export async function agentsDomainsList(
   };
 }
 
-export async function agentsDomainsAdd(
-  deps: AdminToolDeps,
-  args: { domain: string }
-): Promise<ToolResult> {
-  const denied = ensureOrgInstance(deps, "Remote agent domain management");
-  if (denied) return denied;
-
+export async function agentsDomainsAdd(args: {
+  domain: string;
+}): Promise<ToolResult> {
   const normalized = normalizeAgentDomain(args.domain);
   if ("error" in normalized) return normalized;
   const { domain } = normalized;
@@ -629,13 +544,9 @@ export async function agentsDomainsAdd(
   };
 }
 
-export async function agentsDomainsRemove(
-  deps: AdminToolDeps,
-  args: { domain: string }
-): Promise<ToolResult> {
-  const denied = ensureOrgInstance(deps, "Remote agent domain management");
-  if (denied) return denied;
-
+export async function agentsDomainsRemove(args: {
+  domain: string;
+}): Promise<ToolResult> {
   const normalized = normalizeAgentDomain(args.domain);
   if ("error" in normalized) return normalized;
   const { domain } = normalized;
@@ -658,9 +569,9 @@ export async function agentsDomainsRemove(
 // ---------------------------------------------------------------------------
 
 /**
- * Generate an avatar image and persist it in the workspace's avatar store under
- * `name`, returning its public gatekeeper URL (`/icons/{wsId}/{name}/{key}.jpg`,
- * served by that store).
+ * Generate an avatar image and persist it in the avatar store under `name`,
+ * returning its public gatekeeper URL (`/icons/{name}/{key}.jpg`, served by that
+ * store).
  * Guards the image seams and the public-URL precondition. Shared by the admin's own
  * avatar (`name === "admin"`) and custom-agent avatars (`name === agent name`).
  */
@@ -691,7 +602,7 @@ async function generateAndStoreIcon(
   if (stored.contentType !== "image/jpeg")
     throw new Error(`Unexpected avatar content type: ${stored.contentType}`);
   return {
-    iconUrl: `${publicUrl}/icons/${deps.wsId}/${name}/${stored.key}.jpg`
+    iconUrl: `${publicUrl}/icons/${name}/${stored.key}.jpg`
   };
 }
 
@@ -705,15 +616,10 @@ export async function selfSetAvatar(
   deps: AdminToolDeps,
   args: SelfSetAvatarArgs
 ): Promise<ToolResult> {
-  const ws = await getWorkspace(deps.wsId);
-  const workspaceName = ws?.name ?? `workspace ${deps.wsId}`;
-  const prompt = buildAvatarPrompt({
-    workspaceName,
-    instructions: args.instructions
-  });
+  const prompt = buildAvatarPrompt({ instructions: args.instructions });
   const result = await generateAndStoreIcon(deps, "admin", prompt);
   if ("error" in result) return result;
-  await setAdminIconUrl(deps.wsId, result.iconUrl);
+  await setAdminIconUrl(result.iconUrl);
   return {
     ok: true,
     iconUrl: result.iconUrl,
@@ -724,7 +630,6 @@ export async function selfSetAvatar(
 export type SelfSetDisplayNameArgs = { displayName: string };
 
 export async function selfSetDisplayName(
-  deps: AdminToolDeps,
   args: SelfSetDisplayNameArgs
 ): Promise<ToolResult> {
   const rejected = ensureNoBroadcastName(args.displayName);
@@ -732,7 +637,7 @@ export async function selfSetDisplayName(
 
   const displayName = sanitizeDisplayName(args.displayName);
   if (!displayName) return { error: "Display name cannot be empty." };
-  await setAdminDisplayName(deps.wsId, displayName);
+  await setAdminDisplayName(displayName);
   return {
     ok: true,
     displayName,
@@ -742,23 +647,28 @@ export async function selfSetDisplayName(
 
 // ---------------------------------------------------------------------------
 
-/**
- * Build the admin tool set for one instance. The `workspace_*` and
- * `agents_domains_*` tools are org-only (built only on `admin:0`).
- */
+/** Build the admin's tool set. Every tool, on the one admin instance. */
 export function buildAdminTools(deps: AdminToolDeps): ToolSet {
-  const tools: ToolSet = {
+  // Shared safety note appended to each agents_domains_* description.
+  const domainsHelp =
+    "Each approved domain covers that domain and all its subdomains (e.g. " +
+    "approving 'myorg.workers.dev' allows any agent hosted under it). Only add " +
+    "domains your organization fully controls: A2A trusts the endpoint domain " +
+    "for cryptographic key verification, so any subdomain of an approved entry " +
+    "can host a verified agent. Shared platform roots (workers.dev, etc.) are " +
+    "permanently blocked regardless. An empty list disables all remote agents.";
+
+  return {
     agents_read: tool({
-      description:
-        "List or look up agents in this workspace. Omit `name` to list all.",
+      description: "List or look up agents. Omit `name` to list all.",
       inputSchema: z.object({
         name: z.string().optional().describe("Exact agent name to look up")
       }),
-      execute: (args) => agentsRead(deps, args)
+      execute: (args) => agentsRead(args)
     }),
     agents_create: tool({
       description:
-        "Register a new custom agent in this workspace. Verifies the A2A " +
+        "Register a new custom agent. Verifies the A2A " +
         "endpoint and pins its signing identity. A custom agent has no avatar " +
         "until you generate one with agents_regenerate_avatar.",
       inputSchema: z.object({
@@ -864,7 +774,7 @@ export function buildAdminTools(deps: AdminToolDeps): ToolSet {
           .string()
           .describe("A channel id to make this agent routable in")
       }),
-      execute: (args) => agentsAllowChannel(deps, args)
+      execute: (args) => agentsAllowChannel(args)
     }),
     agents_revoke_channel: tool({
       description:
@@ -875,7 +785,7 @@ export function buildAdminTools(deps: AdminToolDeps): ToolSet {
           .string()
           .describe("A channel id to stop routing this agent in")
       }),
-      execute: (args) => agentsRevokeChannel(deps, args)
+      execute: (args) => agentsRevokeChannel(args)
     }),
     agents_regenerate_avatar: tool({
       description:
@@ -896,7 +806,7 @@ export function buildAdminTools(deps: AdminToolDeps): ToolSet {
         "Delete a custom agent and its channel mappings. Irreversible: the " +
         "agent, its channels and its pending tasks are removed for good.",
       inputSchema: z.object({ name: z.string() }),
-      execute: (args) => agentsDelete(deps, args)
+      execute: (args) => agentsDelete(args)
     }),
     agents_repin: tool({
       description:
@@ -908,20 +818,35 @@ export function buildAdminTools(deps: AdminToolDeps): ToolSet {
       inputSchema: z.object({ name: z.string() }),
       execute: (args) => agentsRepin(deps, args)
     }),
-    workspace_read: tool({
-      description:
-        "Read workspace(s). Omit `id` to list (org admin) or get your own.",
-      inputSchema: z.object({ id: z.coerce.number().int().optional() }),
-      execute: (args) => workspaceRead(deps, args)
+    agents_domains_list: tool({
+      description: `List approved domains for remote (custom) A2A agents. ${domainsHelp}`,
+      inputSchema: z.object({}),
+      execute: () => agentsDomainsList()
     }),
-    // Self-service identity — the admin changes its OWN Slack presence. Built for
-    // every admin instance. `self_set_avatar` needs the image seams (guarded at
-    // runtime); `self_set_display_name` does not, so both are always registered.
+    agents_domains_add: tool({
+      description: `Approve a domain for remote (custom) A2A agents. ${domainsHelp}`,
+      inputSchema: z.object({
+        domain: z
+          .string()
+          .describe("Domain to approve (covers all its subdomains)")
+      }),
+      execute: (args) => agentsDomainsAdd(args)
+    }),
+    agents_domains_remove: tool({
+      description: `Remove a domain from the remote-agent approved list. ${domainsHelp}`,
+      inputSchema: z.object({
+        domain: z.string().describe("Domain to remove from the approved list")
+      }),
+      execute: (args) => agentsDomainsRemove(args)
+    }),
+    // Self-service identity — the admin changes its OWN Slack presence.
+    // `self_set_avatar` needs the image seams (guarded at runtime);
+    // `self_set_display_name` does not, so both are always registered.
     self_set_avatar: tool({
       description:
         "Change your own avatar (the admin agent's Slack presence). " +
-        "AI-generates a new avatar from this workspace's name plus any art " +
-        "direction. Takes effect on your next reply.",
+        "AI-generates a new avatar, with any art direction you give it. " +
+        "Takes effect on your next reply.",
       inputSchema: z.object({
         instructions: z
           .string()
@@ -939,59 +864,7 @@ export function buildAdminTools(deps: AdminToolDeps): ToolSet {
       inputSchema: z.object({
         displayName: z.string().describe("The admin agent's new display name")
       }),
-      execute: (args) => selfSetDisplayName(deps, args)
+      execute: (args) => selfSetDisplayName(args)
     })
   };
-
-  if (deps.wsId === ORG_WORKSPACE_ID) {
-    tools.workspace_create = tool({
-      description: "Org-admin only: create a workspace.",
-      inputSchema: z.object({ name: z.string() }),
-      execute: (args) => workspaceCreate(deps, args)
-    });
-
-    tools.workspace_set_admin_channel = tool({
-      description: "Org-admin only: set a workspace's admin channel.",
-      inputSchema: z.object({
-        id: z.coerce.number().int(),
-        channelId: z.string()
-      }),
-      execute: (args) => workspaceSetAdminChannel(deps, args)
-    });
-
-    // Shared safety note appended to each agents_domains_* description.
-    const domainsHelp =
-      "Each approved domain covers that domain and all its subdomains (e.g. " +
-      "approving 'myorg.workers.dev' allows any agent hosted under it). Only add " +
-      "domains your organization fully controls: A2A trusts the endpoint domain " +
-      "for cryptographic key verification, so any subdomain of an approved entry " +
-      "can host a verified agent. Shared platform roots (workers.dev, etc.) are " +
-      "permanently blocked regardless. An empty list disables all remote agents.";
-
-    tools.agents_domains_list = tool({
-      description: `Org-admin only: list approved domains for remote (custom) A2A agents. ${domainsHelp}`,
-      inputSchema: z.object({}),
-      execute: () => agentsDomainsList(deps)
-    });
-
-    tools.agents_domains_add = tool({
-      description: `Org-admin only: approve a domain for remote (custom) A2A agents. ${domainsHelp}`,
-      inputSchema: z.object({
-        domain: z
-          .string()
-          .describe("Domain to approve (covers all its subdomains)")
-      }),
-      execute: (args) => agentsDomainsAdd(deps, args)
-    });
-
-    tools.agents_domains_remove = tool({
-      description: `Org-admin only: remove a domain from the remote-agent approved list. ${domainsHelp}`,
-      inputSchema: z.object({
-        domain: z.string().describe("Domain to remove from the approved list")
-      }),
-      execute: (args) => agentsDomainsRemove(deps, args)
-    });
-  }
-
-  return tools;
 }

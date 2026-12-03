@@ -23,18 +23,18 @@ function iconIndexKey(name: string): string {
 /** Avatars are immutable per content-hash key; cache for a year (new image = new URL). */
 const ICON_CACHE_CONTROL =
   "public, max-age=31536000, s-maxage=31536000, immutable";
-/** Forwarded path `/icons/{wsId}/{name}/{key}.{ext}` — capture name + key. */
-const ICON_PATH = /^\/icons\/\d+\/([a-z0-9_-]+)\/([^/]+?)(?:\.\w+)?$/;
+/** Forwarded path `/icons/{name}/{key}.{ext}` — capture name + key. */
+const ICON_PATH = /^\/icons\/([a-z0-9_-]+)\/([^/]+?)(?:\.\w+)?$/;
 
 /**
- * The avatars the admin agent generates, one instance per workspace
- * (`admin:{wsId}`), served back over `/icons/…` so Slack can fetch an agent's
- * `iconUrl`.
+ * The avatars the admin agent generates, in one instance ({@link AVATAR_STORE}),
+ * served back over `/icons/…` so Slack can fetch an agent's `iconUrl`.
  *
  * This is the class the admin agent used to be, renamed by a wrangler migration
- * so its storage — and with it every avatar URL already recorded in D1 — came
- * along. Keep the instance names and the key layout as they are: changing
- * either orphans those URLs.
+ * so its storage came along. Keep the instance name and the key layout as they
+ * are: changing either orphans every avatar URL recorded in D1 — as collapsing
+ * the per-workspace instances into this one did, which is why the release that
+ * did it also cleared those URLs.
  */
 export class AvatarStore extends DurableObject<Env> {
   /**
@@ -74,7 +74,7 @@ export class AvatarStore extends DurableObject<Env> {
     return icon ?? null;
   }
 
-  /** Serve `/icons/{wsId}/{name}/{key}`; anything else is not here. */
+  /** Serve `/icons/{name}/{key}`; anything else is not here. */
   async fetch(request: Request): Promise<Response> {
     const match = new URL(request.url).pathname.match(ICON_PATH);
     if (request.method !== "GET" || !match) {
@@ -91,7 +91,14 @@ export class AvatarStore extends DurableObject<Env> {
   }
 }
 
-/** The avatar store of one workspace's admin. */
-export function avatarStoreFor(env: Env, wsId: number) {
-  return env.AvatarStore.get(env.AvatarStore.idFromName(`admin:${wsId}`));
+/**
+ * The single avatar store's instance name. It holds every agent's icons, keyed
+ * by agent name inside; the per-workspace `admin:{n}` instances it replaced are
+ * unreachable from here on, and their bytes are left where they are.
+ */
+const AVATAR_STORE = "avatars";
+
+/** The avatar store. */
+export function avatarStoreFor(env: Env) {
+  return env.AvatarStore.get(env.AvatarStore.idFromName(AVATAR_STORE));
 }

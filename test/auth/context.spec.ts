@@ -1,8 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { buildUserAuthContext } from "@/auth/authorize";
 import { upsertSlackUser } from "@/db/models/users";
-import { upsertWorkspace } from "@/db/models/workspaces";
-import { addWorkspaceAdmin } from "@/db/models/workspace-admins";
 import { useStorageReset } from "../helpers/storage";
 
 useStorageReset();
@@ -16,26 +14,23 @@ describe("buildUserAuthContext", () => {
       slackUserId: "U_unknown",
       displayName: null,
       isPrimaryOwner: false,
-      isOrgAdmin: false,
-      adminWorkspaces: []
+      isOrgAdmin: false
     });
   });
 
-  it("assembles flags + derived adminWorkspaces from D1", async () => {
-    await upsertWorkspace({ id: 40, name: "w40" });
-    await upsertWorkspace({ id: 41, name: "w41" });
+  it("assembles the flags off the user's row", async () => {
+    // `isOrgAdmin` is admin-channel membership, written by the lifecycle
+    // workflow on a join and by reconcile on every run — the context only reads
+    // it back.
     await upsertSlackUser({
       slackUserId: "U_ctx",
       displayName: "Ctx User",
       isOrgAdmin: true
     });
-    await addWorkspaceAdmin(40, "U_ctx");
-    await addWorkspaceAdmin(41, "U_ctx");
 
     const c = await buildUserAuthContext("U_ctx");
     expect(c.displayName).toBe("Ctx User");
     expect(c.isOrgAdmin).toBe(true);
     expect(c.isPrimaryOwner).toBe(false);
-    expect(c.adminWorkspaces.sort()).toEqual([40, 41]);
   });
 });

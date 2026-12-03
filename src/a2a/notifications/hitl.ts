@@ -131,10 +131,7 @@ export async function deliverHitlRequest(
     return;
   }
 
-  const { displayName, iconUrl } = await agentRenderIdentity(
-    agent,
-    row.channelId
-  );
+  const { displayName, iconUrl } = await agentRenderIdentity(agent);
   const ts = await postBlocks({
     channelId: row.channelId,
     threadTs: row.replyThreadTs,

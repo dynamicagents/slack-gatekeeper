@@ -42,8 +42,7 @@ describe("signGatekeeperToken", () => {
       identity: {
         key: "custom:7:analytics",
         name: "analytics",
-        kind: "remote",
-        workspaceId: 7
+        kind: "remote"
       }
     });
 
@@ -72,8 +71,7 @@ describe("signGatekeeperToken", () => {
     expect(identity).toMatchObject({
       key: "custom:7:analytics",
       name: "analytics",
-      kind: "remote",
-      workspaceId: 7
+      kind: "remote"
     });
   });
 
@@ -85,8 +83,7 @@ describe("signGatekeeperToken", () => {
       identity: {
         key: "custom:0:shared-endpoint",
         name: "shared-endpoint",
-        kind: "remote",
-        workspaceId: 0
+        kind: "remote"
       }
     });
     const { payload } = await jwtVerify(
@@ -112,8 +109,7 @@ describe("signGatekeeperToken", () => {
       identity: {
         key: "custom:0:demo",
         name: "demo",
-        kind: "remote",
-        workspaceId: 0
+        kind: "remote"
       }
     });
     await expect(
@@ -146,8 +142,7 @@ describe("signGatekeeperToken", () => {
         identity: {
           key: "custom:7:analytics",
           name: "analytics",
-          kind: "remote",
-          workspaceId: 7
+          kind: "remote"
         }
       });
       return jwtVerify(token, await importGatekeeperPublicKey(), {
@@ -188,8 +183,7 @@ describe("signGatekeeperToken", () => {
       identity: {
         key: "custom:0:demo",
         name: "demo",
-        kind: "remote",
-        workspaceId: 0
+        kind: "remote"
       }
     });
     const [h, p, s] = token.split(".");
@@ -214,8 +208,7 @@ describe("signGatekeeperToken", () => {
       identity: {
         key: "custom:0:demo",
         name: "demo",
-        kind: "remote",
-        workspaceId: 0
+        kind: "remote"
       }
     });
     // Advance past the 120s TTL.

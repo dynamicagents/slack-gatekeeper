@@ -54,8 +54,8 @@ const hostManifest: AgentManifest = {
   description:
     "The Dynamic Agents gatekeeper's built-in agents. Call GetExtendedAgentCard " +
     "with a tenant id for an agent's own card. Tenants: `admin` (the agent " +
-    "registry, per workspace), `onboarding` (the direct-message concierge). " +
-    "They accept tokens minted by this gatekeeper for them, and no other.",
+    "registry), `onboarding` (the direct-message concierge). They accept tokens " +
+    "minted by this gatekeeper for them, and no other.",
   version: "1.0.0",
   capabilities: { streaming: false, pushNotifications: true, extensions: [] },
   defaultInputModes: ["text/plain"],

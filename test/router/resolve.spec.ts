@@ -2,13 +2,12 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { env } from "cloudflare:workers";
 import { resolveTargets } from "@/router/resolve";
 import {
-  setWorkspaceAdminChannel,
-  upsertWorkspace
-} from "@/db/models/workspaces";
-import {
+  SystemConfigKeys,
+  setAdminChannelId,
   setAdminIconUrl,
-  setAdminDisplayName
-} from "@/db/models/workspace-configs";
+  setAdminDisplayName,
+  unsetConfig
+} from "@/db/models/app-configs";
 import { useStorageReset } from "../helpers/storage";
 
 useStorageReset();
@@ -17,13 +16,7 @@ const names = (ts: Awaited<ReturnType<typeof resolveTargets>>) =>
   ts.map((t) => t.agent.name).sort();
 
 beforeEach(async () => {
-  // Org (ws 0) admin channel + a second workspace.
-  await setWorkspaceAdminChannel(0, "C_ORGADMIN");
-  await upsertWorkspace({
-    id: 1,
-    name: "ws1",
-    adminChannelId: "C_WS1ADMIN"
-  });
+  await setAdminChannelId("C_ADMIN");
 
   // Custom agents: weather is mention-only, sales is a channel_messages co-worker.
   await env.DB.prepare(
@@ -49,24 +42,33 @@ beforeEach(async () => {
 });
 
 describe("resolveTargets — built-in context routing", () => {
-  it("admin channel always includes the admin agent (workspace 0)", async () => {
-    const t = await resolveTargets({ channelId: "C_ORGADMIN", text: "hi" });
+  it("the admin channel always includes the admin agent", async () => {
+    const t = await resolveTargets({ channelId: "C_ADMIN", text: "hi" });
     expect(t.map((x) => x.agent.name)).toContain("admin");
-    expect(t.find((x) => x.agent.name === "admin")?.workspaceId).toBe(0);
   });
 
-  it("scopes the admin agent to the channel's workspace", async () => {
-    const t = await resolveTargets({ channelId: "C_WS1ADMIN", text: "hi" });
-    expect(t.find((x) => x.agent.name === "admin")?.workspaceId).toBe(1);
+  it("wakes the admin in that channel and nowhere else", async () => {
+    // The first of the three checks that keep the admin's tools in its own
+    // channel. A channel that merely has agents on it is not it.
+    for (const channelId of ["C_MULTI", "C_WEATHER", "C_NOWHERE", "D999"]) {
+      const t = await resolveTargets({ channelId, text: "hi" });
+      expect(t.map((x) => x.agent.name)).not.toContain("admin");
+    }
+  });
+
+  it("does not wake the admin while no admin channel is configured", async () => {
+    await unsetConfig(SystemConfigKeys.ADMIN_CHANNEL_ID);
+    const t = await resolveTargets({ channelId: "C_ADMIN", text: "hi" });
+    expect(t.map((x) => x.agent.name)).not.toContain("admin");
   });
 
   // Routing resolves WHICH agent runs, not how it renders — the admin's
-  // per-workspace avatar/display name are layered on at delivery time by
+  // avatar/display name are layered on at delivery time by
   // `agentRenderIdentity` (see test/db/models/agents.spec.ts).
-  it("returns the shared admin row unmodified by the workspace's overrides", async () => {
-    await setAdminIconUrl(1, "https://gw.example.com/icons/1/admin/abc.jpg");
-    await setAdminDisplayName(1, "Ops Bot");
-    const t = await resolveTargets({ channelId: "C_WS1ADMIN", text: "hi" });
+  it("returns the shared admin row unmodified by the admin's own overrides", async () => {
+    await setAdminIconUrl("https://gw.example.com/icons/admin/abc.jpg");
+    await setAdminDisplayName("Ops Bot");
+    const t = await resolveTargets({ channelId: "C_ADMIN", text: "hi" });
     const admin = t.find((x) => x.agent.name === "admin");
     expect(admin?.agent.iconUrl ?? null).toBeNull();
     expect(admin?.agent.displayName).toBe("Admin Agent");

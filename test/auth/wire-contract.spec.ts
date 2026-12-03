@@ -35,8 +35,7 @@ const ISSUER = "https://gw.example.com";
 const IDENTITY = {
   key: "remote:7:analytics",
   name: "Analytics",
-  kind: "remote",
-  workspaceId: 7
+  kind: "remote"
 };
 
 async function mint(

@@ -11,8 +11,7 @@ import {
   getConfig,
   setConfig,
   SystemConfigKeys
-} from "@/db/models/workspace-configs";
-import { ORG_WORKSPACE_ID } from "@/db/models/workspaces";
+} from "@/db/models/app-configs";
 import { MAX_WOKEN_AGENTS, STOP_REACTION } from "@/workflows/reaction";
 import { completeAgentTask, createAgentTask } from "@/db/models/agent-tasks";
 import { _resetBotInfoCacheForTest } from "@/wrappers/slack";
@@ -1228,11 +1227,7 @@ describe("team guard", () => {
   });
 
   it("passes through when event team_id matches the pinned anchor", async () => {
-    await setConfig(
-      ORG_WORKSPACE_ID,
-      SystemConfigKeys.SLACK_TEAM_ID,
-      "T_MATCH"
-    );
+    await setConfig(SystemConfigKeys.SLACK_TEAM_ID, "T_MATCH");
     const body = JSON.stringify({
       type: "event_callback",
       event_id: "EvMatch",
@@ -1250,11 +1245,7 @@ describe("team guard", () => {
   });
 
   it("returns 403 when event team_id mismatches the pinned anchor", async () => {
-    await setConfig(
-      ORG_WORKSPACE_ID,
-      SystemConfigKeys.SLACK_TEAM_ID,
-      "T_RIGHT"
-    );
+    await setConfig(SystemConfigKeys.SLACK_TEAM_ID, "T_RIGHT");
     const body = JSON.stringify({
       type: "event_callback",
       event_id: "EvBad",
@@ -1272,11 +1263,7 @@ describe("team guard", () => {
   });
 
   it("blocks lifecycle events with mismatching team_id", async () => {
-    await setConfig(
-      ORG_WORKSPACE_ID,
-      SystemConfigKeys.SLACK_TEAM_ID,
-      "T_RIGHT"
-    );
+    await setConfig(SystemConfigKeys.SLACK_TEAM_ID, "T_RIGHT");
     const body = JSON.stringify({
       type: "event_callback",
       event_id: "EvBadLifecycle",
@@ -1289,11 +1276,7 @@ describe("team guard", () => {
 
   it("passes through when the event carries no team_id (skip-check path)", async () => {
     // Anchor is pinned but event has no team_id — should still pass (Q6).
-    await setConfig(
-      ORG_WORKSPACE_ID,
-      SystemConfigKeys.SLACK_TEAM_ID,
-      "T_RIGHT"
-    );
+    await setConfig(SystemConfigKeys.SLACK_TEAM_ID, "T_RIGHT");
     const body = JSON.stringify({
       type: "event_callback",
       event_id: "EvNoTeam",
@@ -1305,11 +1288,7 @@ describe("team guard", () => {
   });
 
   it("url_verification challenge is never blocked by the team guard", async () => {
-    await setConfig(
-      ORG_WORKSPACE_ID,
-      SystemConfigKeys.SLACK_TEAM_ID,
-      "T_RIGHT"
-    );
+    await setConfig(SystemConfigKeys.SLACK_TEAM_ID, "T_RIGHT");
     const body = JSON.stringify({
       type: "url_verification",
       challenge: "abc_guard"
@@ -1336,7 +1315,7 @@ describe("public url discovery", () => {
     const body = JSON.stringify({ type: "url_verification", challenge: "x" });
     const res = await post(body);
     expect(res.status).toBe(200);
-    expect(await getConfig(ORG_WORKSPACE_ID, SystemConfigKeys.PUBLIC_URL)).toBe(
+    expect(await getConfig(SystemConfigKeys.PUBLIC_URL)).toBe(
       "https://example.com"
     );
   });
@@ -1347,8 +1326,6 @@ describe("public url discovery", () => {
     const bad = await slackHeaders(body, "wrong-secret");
     const res = await post(body, bad);
     expect(res.status).toBe(401);
-    expect(
-      await getConfig(ORG_WORKSPACE_ID, SystemConfigKeys.PUBLIC_URL)
-    ).toBeNull();
+    expect(await getConfig(SystemConfigKeys.PUBLIC_URL)).toBeNull();
   });
 });

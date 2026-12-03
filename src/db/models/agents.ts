@@ -1,10 +1,22 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "../client";
 import * as schema from "../schema";
-import { getWorkspaceByAdminChannel } from "./workspaces";
-import { getAdminDisplayName, getAdminIconUrl } from "./workspace-configs";
+import { getAdminDisplayName, getAdminIconUrl } from "./app-configs";
 import { sanitizeDisplayName } from "@/util/slack-text";
 import { DEFAULT_TASK_DEADLINE_SECONDS } from "@/config";
+
+/**
+ * What `agents.workspace_id` and `agent_channels.workspace_id` are written with.
+ *
+ * Both columns are `NOT NULL` and nothing reads either one: the gatekeeper has a
+ * single scope, and the migration that drops them rebuilds both tables. Until
+ * then every insert names this, because a schema change and the code that stops
+ * needing it cannot land in the same deploy — migrations are applied before the
+ * new Worker is published, so the live one has to tolerate the new schema.
+ *
+ * Delete this with those columns, not before.
+ */
+const LEGACY_WORKSPACE_ID = 0;
 
 export type AgentRow = typeof schema.agents.$inferSelect;
 /**
@@ -38,7 +50,6 @@ export interface RegisterAgentInput {
    * so no reader has to coalesce.
    */
   taskDeadlineSeconds?: number;
-  workspaceId: number;
   /** Pinned AgentCard signing identity (custom agents; verified at registration). */
   cardSigningJku?: string | null;
   cardSigningKid?: string | null;
@@ -66,12 +77,6 @@ export interface UpdateAgentPatch {
   taskDeadlineSeconds?: number;
   cardSigningJku?: string | null;
   cardSigningKid?: string | null;
-}
-
-export interface AgentChannelEntry {
-  agent: AgentRow;
-  /** Workspace scope from the agent_channels row (not agents.workspace_id). */
-  workspaceId: number | null;
 }
 
 /**
@@ -103,7 +108,7 @@ export async function registerAgent(
       // chose.
       taskDeadlineSeconds:
         input.taskDeadlineSeconds ?? DEFAULT_TASK_DEADLINE_SECONDS,
-      workspaceId: input.workspaceId,
+      workspaceId: LEGACY_WORKSPACE_ID,
       cardSigningJku: input.cardSigningJku ?? null,
       cardSigningKid: input.cardSigningKid ?? null
     })
@@ -115,7 +120,6 @@ export async function registerAgent(
 export async function attachAgentChannel(input: {
   agentName: string;
   channelId: string;
-  workspaceId: number | null;
 }): Promise<void> {
   const db = getDb();
   await db
@@ -123,7 +127,7 @@ export async function attachAgentChannel(input: {
     .values({
       agentName: input.agentName,
       channelId: input.channelId,
-      workspaceId: input.workspaceId
+      workspaceId: LEGACY_WORKSPACE_ID
     })
     .onConflictDoNothing();
 }
@@ -147,18 +151,18 @@ export interface AgentRenderIdentity {
 }
 
 /**
- * Resolve how `agent` should render when posting into `channelId`.
+ * Resolve how `agent` should render when posting.
  *
  * For every agent this is just its registry row — except the admin. `agents.name`
- * is the primary key, so the admin is ONE row backing one Durable Object instance
- * per workspace; its avatar and display name are therefore per-workspace values in
- * `workspace_configs` (written by the `self_set_avatar` / `self_set_display_name` tools), not row fields. Reading
- * the row directly renders every workspace's admin as the seeded "Admin Agent"
- * with no avatar, so every path that posts as an agent must go through here.
+ * is the primary key, so the admin's row is the one the migrations seeded and
+ * cannot be edited through the admin tools; the name and avatar it chooses for
+ * itself are config values instead (written by `self_set_avatar` /
+ * `self_set_display_name`). Reading the row directly renders it as the seeded
+ * "Admin Agent" with no avatar, so every path that posts as an agent must come
+ * through here.
  */
 export async function agentRenderIdentity(
-  agent: AgentRow,
-  channelId: string
+  agent: AgentRow
 ): Promise<AgentRenderIdentity> {
   // Names are safe by construction here: every writer sanitizes (registerAgent,
   // updateAgent, setAdminDisplayName), so nothing needs defanging at render.
@@ -168,13 +172,9 @@ export async function agentRenderIdentity(
   };
   if (agent.tenantId !== "admin") return row;
 
-  // The admin only ever posts in its own workspace's admin channel, which is what
-  // put it on this turn in the first place (see router/resolve.ts).
-  const ws = await getWorkspaceByAdminChannel(channelId);
-  if (!ws) return row;
   const [displayName, iconUrl] = await Promise.all([
-    getAdminDisplayName(ws.id),
-    getAdminIconUrl(ws.id)
+    getAdminDisplayName(),
+    getAdminIconUrl()
   ]);
   return {
     displayName: displayName || row.displayName,
@@ -190,13 +190,10 @@ export async function listAgents(): Promise<AgentRow[]> {
 /** Enabled agents configured for a channel, used for context default routing. */
 export async function getAgentsForChannel(
   channelId: string
-): Promise<AgentChannelEntry[]> {
+): Promise<AgentRow[]> {
   const db = getDb();
   const rows = await db
-    .select({
-      agent: schema.agents,
-      workspaceId: schema.agentChannels.workspaceId
-    })
+    .select({ agent: schema.agents })
     .from(schema.agentChannels)
     .innerJoin(
       schema.agents,
@@ -208,20 +205,17 @@ export async function getAgentsForChannel(
         eq(schema.agents.enabled, true)
       )
     );
-  return rows;
+  return rows.map((r) => r.agent);
 }
 
 /** Check if a specific agent is configured and enabled for a channel. */
 export async function getAgentInChannel(
   channelId: string,
   agentName: string
-): Promise<AgentChannelEntry | null> {
+): Promise<AgentRow | null> {
   const db = getDb();
   const rows = await db
-    .select({
-      agent: schema.agents,
-      workspaceId: schema.agentChannels.workspaceId
-    })
+    .select({ agent: schema.agents })
     .from(schema.agentChannels)
     .innerJoin(
       schema.agents,
@@ -235,18 +229,7 @@ export async function getAgentInChannel(
       )
     )
     .limit(1);
-  return rows[0] ?? null;
-}
-
-/** All agents scoped to a workspace (registry CRUD listing for one admin instance). */
-export async function listAgentsForWorkspace(
-  workspaceId: number
-): Promise<AgentRow[]> {
-  const db = getDb();
-  return db
-    .select()
-    .from(schema.agents)
-    .where(eq(schema.agents.workspaceId, workspaceId));
+  return rows[0]?.agent ?? null;
 }
 
 /** Channel ids this agent is attached to (via agent_channels). */

@@ -7,8 +7,7 @@ import {
   setAllowedRemoteAgentDomains,
   setAdminDisplayName,
   setAdminIconUrl
-} from "@/db/models/workspace-configs";
-import { upsertWorkspace } from "@/db/models/workspaces";
+} from "@/db/models/app-configs";
 import {
   createAgentTask,
   getAgentTaskByToken,
@@ -152,7 +151,6 @@ beforeEach(async () => {
     a2aEndpoint: "https://agent.example.com/a2a",
     tenantId: "main",
     notifyOn: "mention",
-    workspaceId: 0,
     cardSigningJku: JKU,
     cardSigningKid: KID
   });
@@ -733,19 +731,14 @@ describe("handleRemoteAgentNotification — a built-in's callback", () => {
     expect(posts).toHaveLength(0);
   });
 
-  it("renders the admin under its per-workspace avatar and display name", async () => {
+  it("renders the admin under the avatar and display name it chose", async () => {
     const posts: SlackPost[] = [];
     stubFetch(key, posts);
     // The real admin: one shared registry row (no icon, seeded display name)
-    // whose identity lives per workspace in workspace_configs.
-    await upsertWorkspace({
-      id: 7,
-      name: "ws7",
-      adminChannelId: "C-ws7-admin"
-    });
-    await setAdminDisplayName(7, "Ops Bot");
-    await setAdminIconUrl(7, "https://gw.example.com/icons/7/admin/abc123.jpg");
-    await adminTask("admin-ws-token", "C-ws7-admin");
+    // whose own name and avatar are config values, not row fields.
+    await setAdminDisplayName("Ops Bot");
+    await setAdminIconUrl("https://gw.example.com/icons/admin/abc123.jpg");
+    await adminTask("admin-ws-token", "C-admin");
 
     await handleRemoteAgentNotification(
       callbackRequest(
@@ -758,19 +751,14 @@ describe("handleRemoteAgentNotification — a built-in's callback", () => {
     expect(posts).toHaveLength(1);
     expect(posts[0].username).toBe("Ops Bot");
     expect(posts[0].icon_url).toBe(
-      "https://gw.example.com/icons/7/admin/abc123.jpg"
+      "https://gw.example.com/icons/admin/abc123.jpg"
     );
   });
 
-  it("falls back to the admin registry row when the workspace set no avatar", async () => {
+  it("falls back to the admin registry row when it has set no avatar", async () => {
     const posts: SlackPost[] = [];
     stubFetch(key, posts);
-    await upsertWorkspace({
-      id: 8,
-      name: "ws8",
-      adminChannelId: "C-ws8-admin"
-    });
-    await adminTask("admin-plain-token", "C-ws8-admin");
+    await adminTask("admin-plain-token", "C-admin");
 
     await handleRemoteAgentNotification(
       callbackRequest(

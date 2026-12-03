@@ -2,11 +2,7 @@ import { WorkflowEntrypoint } from "cloudflare:workers";
 import type { WorkflowEvent, WorkflowStep } from "cloudflare:workers";
 import type { LifecycleWorkflowParams } from "@/slack/types";
 import { upsertSlackUser } from "@/db/models/users";
-import { getWorkspaceByAdminChannel } from "@/db/models/workspaces";
-import {
-  addWorkspaceAdmin,
-  removeWorkspaceAdmin
-} from "@/db/models/workspace-admins";
+import { isAdminChannel } from "@/db/models/app-configs";
 import { getBotUserId } from "@/wrappers/slack";
 
 // ---------------------------------------------------------------------------
@@ -25,28 +21,41 @@ export async function handleTeamJoin(
   });
 }
 
-/** Joining a workspace's admin channel ⇒ admin of that workspace. */
+/**
+ * Joining the admin channel ⇒ administering the agents; leaving it ⇒ not.
+ *
+ * The flag written is the same one reconcile derives from that channel's
+ * membership, so the two writers agree by construction and the nightly run is
+ * the backstop if an event is ever missed. This is the one place a membership
+ * event writes a `slack_users` flag rather than only the id — deliberately,
+ * because here the flag *is* the membership, and leaving it to reconcile would
+ * tell somebody who just joined that they administer nothing until tomorrow.
+ */
+async function setAdminStanding(
+  params: LifecycleWorkflowParams,
+  botUserId: string | null,
+  isAdmin: boolean
+): Promise<void> {
+  if (!params.channelId || !params.userId) return;
+  if (botUserId && params.userId === botUserId) return; // bot's own join
+  if (!(await isAdminChannel(params.channelId))) return; // not it — no-op
+  await upsertSlackUser({ slackUserId: params.userId, isOrgAdmin: isAdmin });
+}
+
+/** Joining the admin channel ⇒ administering the agents. */
 export async function handleMemberJoined(
   params: LifecycleWorkflowParams,
   botUserId: string | null
 ): Promise<void> {
-  if (!params.channelId || !params.userId) return;
-  if (botUserId && params.userId === botUserId) return; // bot's own join
-  const ws = await getWorkspaceByAdminChannel(params.channelId);
-  if (!ws) return; // not an admin channel — no-op
-  await addWorkspaceAdmin(ws.id, params.userId, "membership");
+  await setAdminStanding(params, botUserId, true);
 }
 
-/** Leaving a workspace's admin channel ⇒ losing that workspace's admin rights. */
+/** Leaving the admin channel ⇒ no longer administering the agents. */
 export async function handleMemberLeft(
   params: LifecycleWorkflowParams,
   botUserId: string | null
 ): Promise<void> {
-  if (!params.channelId || !params.userId) return;
-  if (botUserId && params.userId === botUserId) return;
-  const ws = await getWorkspaceByAdminChannel(params.channelId);
-  if (!ws) return;
-  await removeWorkspaceAdmin(ws.id, params.userId);
+  await setAdminStanding(params, botUserId, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -55,8 +64,8 @@ export async function handleMemberLeft(
 
 /**
  * Durable, retriable handler for non-agent lifecycle events. The gatekeeper
- * triggers one instance per Slack `event_id`. Writes the D1 registry
- * (users/workspaces/admins); reconcile (cron) is the convergence backstop.
+ * triggers one instance per Slack `event_id`. Writes the D1 registry (users and
+ * their admin standing); reconcile (cron) is the convergence backstop.
  */
 export class LifecycleWorkflow extends WorkflowEntrypoint<
   Env,

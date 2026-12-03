@@ -62,7 +62,7 @@ export async function deliverTaskToSlack(
   // regenerated avatar mid-turn takes effect on the reply it produced. Deferred
   // until we know we are posting: most status updates are deduplicated or empty,
   // and for the admin agent this resolution costs extra config reads.
-  const renderIdentity = () => agentRenderIdentity(agent, row.channelId);
+  const renderIdentity = () => agentRenderIdentity(agent);
 
   // Human-in-the-loop. A task asks as it works: any non-terminal update carrying
   // a HITL request DataPart is rendered as an interactive prompt, however many

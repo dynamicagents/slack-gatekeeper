@@ -1,23 +1,33 @@
-import { describe, it, expect } from "vitest";
+import { beforeEach, describe, it, expect } from "vitest";
 import {
   handleTeamJoin,
   handleMemberJoined,
   handleMemberLeft
 } from "@/workflows/lifecycle";
 import { getSlackUser } from "@/db/models/users";
-import { upsertWorkspace } from "@/db/models/workspaces";
-import { listWorkspaceAdminIds } from "@/db/models/workspace-admins";
+import { setAdminChannelId } from "@/db/models/app-configs";
 import type { LifecycleWorkflowParams } from "@/slack/types";
 import { useStorageReset } from "../helpers/storage";
 
 useStorageReset();
 
 const BOT = "UBOT";
+const ADMIN_CHANNEL = "C_ADMIN";
+
+beforeEach(async () => {
+  await setAdminChannelId(ADMIN_CHANNEL);
+});
 
 function params(
   overrides: Partial<LifecycleWorkflowParams> & { type: string }
 ): LifecycleWorkflowParams {
   return { eventId: "ev", raw: {}, ...overrides };
+}
+
+/** Whether this user administers the agents, as the registry records it. */
+async function administers(userId: string): Promise<boolean | null> {
+  const user = await getSlackUser(userId);
+  return user ? user.isOrgAdmin : null;
 }
 
 describe("handleTeamJoin", () => {
@@ -43,24 +53,21 @@ describe("handleTeamJoin", () => {
 });
 
 describe("handleMemberJoined", () => {
-  it("makes a member of an admin channel a workspace admin", async () => {
-    await upsertWorkspace({
-      id: 50,
-      name: "w50",
-      adminChannelId: "C_ADM50"
-    });
+  it("makes a member of the admin channel an admin at once", async () => {
+    // Not at the next reconcile: the flag is the permission, so the join grants
+    // it immediately.
     await handleMemberJoined(
       params({
         type: "member_joined_channel",
         userId: "U_join",
-        channelId: "C_ADM50"
+        channelId: ADMIN_CHANNEL
       }),
       BOT
     );
-    expect((await listWorkspaceAdminIds(50)).has("U_join")).toBe(true);
+    expect(await administers("U_join")).toBe(true);
   });
 
-  it("ignores joins to a non-admin channel", async () => {
+  it("ignores joins to any other channel", async () => {
     await handleMemberJoined(
       params({
         type: "member_joined_channel",
@@ -72,65 +79,88 @@ describe("handleMemberJoined", () => {
     expect(await getSlackUser("U_reg")).toBeNull();
   });
 
-  it("ignores the bot's own join to an admin channel", async () => {
-    await upsertWorkspace({
-      id: 51,
-      name: "w51",
-      adminChannelId: "C_ADM51"
-    });
+  it("ignores the bot's own join to the admin channel", async () => {
     await handleMemberJoined(
       params({
         type: "member_joined_channel",
         userId: BOT,
-        channelId: "C_ADM51"
+        channelId: ADMIN_CHANNEL
       }),
       BOT
     );
-    expect((await listWorkspaceAdminIds(51)).size).toBe(0);
+    expect(await getSlackUser(BOT)).toBeNull();
   });
 
   it("is idempotent on replay", async () => {
-    await upsertWorkspace({
-      id: 52,
-      name: "w52",
-      adminChannelId: "C_ADM52"
-    });
     const p = params({
       type: "member_joined_channel",
       userId: "U_rep",
-      channelId: "C_ADM52"
+      channelId: ADMIN_CHANNEL
     });
     await handleMemberJoined(p, BOT);
     await handleMemberJoined(p, BOT);
-    expect([...(await listWorkspaceAdminIds(52))]).toEqual(["U_rep"]);
+    expect(await administers("U_rep")).toBe(true);
+  });
+
+  it("does nothing while no admin channel is configured", async () => {
+    await setAdminChannelId("C_SOMETHING_ELSE");
+    await handleMemberJoined(
+      params({
+        type: "member_joined_channel",
+        userId: "U_nope",
+        channelId: ADMIN_CHANNEL
+      }),
+      BOT
+    );
+    expect(await getSlackUser("U_nope")).toBeNull();
   });
 });
 
 describe("handleMemberLeft", () => {
-  it("removes the workspace admin when they leave the admin channel", async () => {
-    await upsertWorkspace({
-      id: 53,
-      name: "w53",
-      adminChannelId: "C_ADM53"
-    });
+  it("revokes admin standing when they leave the admin channel", async () => {
     const join = params({
       type: "member_joined_channel",
       userId: "U_gone",
-      channelId: "C_ADM53"
+      channelId: ADMIN_CHANNEL
     });
     await handleMemberJoined(join, BOT);
     await handleMemberLeft(
       params({
         type: "member_left_channel",
         userId: "U_gone",
-        channelId: "C_ADM53"
+        channelId: ADMIN_CHANNEL
       }),
       BOT
     );
-    expect((await listWorkspaceAdminIds(53)).size).toBe(0);
+    expect(await administers("U_gone")).toBe(false);
   });
 
-  it("leaving a non-admin channel is a no-op", async () => {
+  it("keeps the rest of the user's row when it revokes", async () => {
+    await handleTeamJoin(
+      params({ type: "team_join", userId: "U_named", displayName: "Named" })
+    );
+    await handleMemberJoined(
+      params({
+        type: "member_joined_channel",
+        userId: "U_named",
+        channelId: ADMIN_CHANNEL
+      }),
+      BOT
+    );
+    await handleMemberLeft(
+      params({
+        type: "member_left_channel",
+        userId: "U_named",
+        channelId: ADMIN_CHANNEL
+      }),
+      BOT
+    );
+    const u = await getSlackUser("U_named");
+    expect(u?.isOrgAdmin).toBe(false);
+    expect(u?.displayName).toBe("Named");
+  });
+
+  it("leaving any other channel is a no-op", async () => {
     await expect(
       handleMemberLeft(
         params({
@@ -141,5 +171,6 @@ describe("handleMemberLeft", () => {
         BOT
       )
     ).resolves.toBeUndefined();
+    expect(await getSlackUser("U_any")).toBeNull();
   });
 });

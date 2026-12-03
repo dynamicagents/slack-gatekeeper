@@ -26,7 +26,7 @@ classes Cloudflare resolves `class_name` against, and routes these paths:
 | `POST /slack/events`                                               | Slack Events ingest — verify signature, classify, start a Workflow, ack                            |
 | `POST /slack/interactivity`                                        | Slack Interactivity — button clicks, selects, and modal submissions from human-in-the-loop prompts |
 | `POST /a2a/notifications`                                          | Every agent's push callback — remote and built-in — delivering its A2A Task                        |
-| `GET /icons/{wsId}/{name}/{key}.{ext}`                             | Agent avatars, forwarded to that workspace's `AvatarStore` Durable Object                          |
+| `GET /icons/{name}/{key}.{ext}`                                    | Agent avatars, forwarded to the `AvatarStore` Durable Object                                       |
 | `/agents/a2a`, `/agents/jwks.json`, `/.well-known/agent-card.json` | The built-in agents' core A2A edge: JSON-RPC, card-signing JWKS, stub card                         |
 
 The JWKS path and the notifications path are both imported from
@@ -51,7 +51,7 @@ core's.
 
 | Tenant       | Instance key             | Scope                                                                                                           |
 | ------------ | ------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `admin`      | `admin:{wsId}`           | One per workspace. Registry and workspace CRUD through admin tools; anyone in the admin channel may use them.   |
+| `admin`      | `admin`                  | One. Registry CRUD through admin tools; anyone in the admin channel may use them.                               |
 | `onboarding` | `onboarding:{dmChannel}` | One per direct-message channel. A DM concierge — it routes people with words, and can ask for a directory sync. |
 
 They are reached **the way a remote agent is**: dispatch mints the same gatekeeper
@@ -63,8 +63,8 @@ dialing it. The callback is verified against the built-ins' own `A2A_SIGNING_KEY
 The mounted tenants accept only an identity the gatekeeper minted for a built-in, so a
 remote agent registered against this origin cannot reach the admin's tools.
 
-Avatars the admin generates live in a separate `AvatarStore` Durable Object, one per
-workspace, served at `/icons/…`.
+Avatars the admin generates live in a separate `AvatarStore` Durable Object, served
+at `/icons/…`.
 
 ### Remote (custom) agents
 
@@ -112,7 +112,10 @@ it is allowed on:
 - An agent on the channel whose `notify_on` is `mention` → woken only when named, by
   machine or display name (`src/router/parse.ts`; a name can be escaped with a backslash,
   backticks, or double quotes to write it without waking it).
-- A workspace's **admin channel** → that workspace's `admin` built-in.
+- The **admin channel** (`#da-agents-admin`, resolved by name to an id reconcile
+  stores) → the `admin` built-in. Membership of that channel is the whole of the
+  admin permission, and three independent checks keep the admin's tools inside it:
+  this resolver, the identity dispatch mints, and the mounted tenant's own refusal.
 - A **DM** (Slack channel id starting with `D`) → the `onboarding` built-in; a DM is an
   implicit mention.
 
@@ -140,16 +143,16 @@ and migrations in `migrations/` (drizzle-generated; `npm run db:generate`).
 
 | Table               | Purpose                                                                                                                                                            |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `workspaces`        | Workspaces, each with an admin channel. Workspace `0` is the org scope.                                                                                            |
-| `slack_users`       | Slack user profiles and permission flags                                                                                                                           |
+| `workspaces`        | Unread. The workspaces that preceded one admin channel; dropped by a later migration                                                                               |
+| `slack_users`       | Slack user profiles and permission flags — `is_org_admin` is admin-channel membership, written by the lifecycle workflow and by reconcile                          |
 | `slack_channels`    | Channel ids and names seen by the gatekeeper                                                                                                                       |
-| `workspace_admins`  | Which users administer which workspace                                                                                                                             |
+| `workspace_admins`  | Unread. Superseded by `slack_users.is_org_admin`, which is the same membership; dropped by a later migration                                                       |
 | `agents`            | The agent registry — kind (`local`/`remote`), tenant, endpoint, card signing pin, `notify_on`, `task_deadline_seconds` (per-agent reply budget, 1 hour by default) |
 | `agent_channels`    | Which agents are allowed on which channels                                                                                                                         |
 | `agent_tasks`       | Correlation rows tying an A2A task back to its Slack message                                                                                                       |
 | `hitl_forms`        | Human-in-the-loop prompts: the form asked, its answers, each person's progress through a paged form, and its TTL                                                   |
 | `hitl_requests`     | Superseded by `hitl_forms` and no longer read; dropped by a later migration                                                                                        |
-| `workspace_configs` | Per-workspace key/value config (see `SystemConfigKeys` / `OperatorConfigKeys`)                                                                                     |
+| `workspace_configs` | The deployment's key/value config — team anchor, public URL, admin channel, agent domains, the admin's own name and avatar (`src/db/models/app-configs.ts`)        |
 
 Per-agent conversation history and memory are **not** in D1 — a built-in's live in
 its step agent's own SQLite storage, where core compacts history past a threshold

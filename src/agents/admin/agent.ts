@@ -8,18 +8,18 @@ import { signGatekeeperToken } from "@/auth/agent-outbound";
 import {
   getAllowedRemoteAgentDomains,
   getPublicUrl
-} from "@/db/models/workspace-configs";
+} from "@/db/models/app-configs";
 import { COMPACT_AFTER_TOKENS, COMPACT_TAIL_TOKENS } from "@/config";
 import { avatarStoreFor } from "../avatar-store";
-import { adminWorkspaceOf, callerKeyOf } from "../identity";
 import { agentModel, transientChatError, withChatReasoning } from "../model";
 import { generateAvatar } from "./avatar";
-import { ADMIN_MEMORY, adminSoul } from "./soul";
+import { ADMIN_MEMORY, ADMIN_SOUL } from "./soul";
 import { buildAdminTools, type EndpointVerifier } from "./tools";
 
 /**
- * The admin agent: one per workspace (`{origin}#admin:{wsId}`), managing that
- * workspace's registry from its admin channel.
+ * The admin agent (`{origin}#admin`), managing the agent registry from the admin
+ * channel. One instance: dispatch mints that one key, and the mounted tenant
+ * accepts no other.
  *
  * The job, the turn and the A2A task are core's. What is actually this agent is
  * the members below: its soul, its memory, and the registry tools.
@@ -27,21 +27,6 @@ import { buildAdminTools, type EndpointVerifier } from "./tools";
 export class AdminStepAgent extends StepAgent<Env> {
   protected readonly compactAfterTokens = COMPACT_AFTER_TOKENS;
   protected readonly keepRecentTokens = COMPACT_TAIL_TOKENS;
-
-  /**
-   * The workspace this instance manages, read off its own name — durable, and
-   * correct by construction, where a turn's claim is neither. The name is core's
-   * caller scope, so the key comes out of it first.
-   */
-  private get wsId(): number {
-    const wsId = adminWorkspaceOf(callerKeyOf(this.name));
-    if (wsId === null) {
-      throw new Error(
-        `AdminStepAgent: not an admin instance name: ${this.name}`
-      );
-    }
-    return wsId;
-  }
 
   override getModel(): ThinkModel {
     return agentModel(this.env, this.name, {
@@ -70,43 +55,36 @@ export class AdminStepAgent extends StepAgent<Env> {
   }
 
   override configureContext(): ContextConfig[] {
-    const soul = adminSoul(this.wsId);
     return [
-      { label: "soul", provider: { get: async () => soul } },
+      { label: "soul", provider: { get: async () => ADMIN_SOUL } },
       { label: "memory", description: ADMIN_MEMORY, maxTokens: 1200 },
       ...super.configureContext()
     ];
   }
 
   override getTools(): ToolSet {
-    const wsId = this.wsId;
     return {
       ...super.getTools(),
       ...buildAdminTools({
-        wsId,
-        verifyEndpoint: endpointVerifier(wsId),
+        verifyEndpoint: endpointVerifier(),
         generateImage: (prompt) => generateAvatar(prompt),
         storeIcon: (img, name) =>
-          avatarStoreFor(this.env, wsId).putIcon(
-            img.data,
-            img.contentType,
-            name
-          )
+          avatarStoreFor(this.env).putIcon(img.data, img.contentType, name)
       })
     };
   }
 }
 
 /**
- * The card verifier for one workspace, bound to this gatekeeper's signing
- * identity: reading a tenant's card is an authenticated call, so it signs as
- * the admin doing the registering.
+ * The card verifier, bound to this gatekeeper's signing identity: reading a
+ * tenant's card is an authenticated call, so it signs as the admin doing the
+ * registering.
  *
  * It refuses an endpoint on this gatekeeper's own origin. The built-in tenants
  * live there, and an agent registered against them would be a way to put the
- * admin's tools in a channel that is not an admin channel.
+ * admin's tools in a channel that is not the admin channel.
  */
-function endpointVerifier(wsId: number): EndpointVerifier {
+function endpointVerifier(): EndpointVerifier {
   return async (url, tenantId) => {
     const allowedDomains = await getAllowedRemoteAgentDomains();
     // The admin only runs in response to a Slack event, and the fetch isolate
@@ -134,12 +112,14 @@ function endpointVerifier(wsId: number): EndpointVerifier {
           issuer,
           tenant,
           // Registration has no agent row yet, so the caller is the admin
-          // doing the registering.
+          // doing the registering — under a key of its own, deliberately not
+          // the admin's (`isAdminKey` rejects this one). The verifier already
+          // refuses this gatekeeper's own origin, so a card-fetch token cannot
+          // be aimed at our tenants; this is the second reason it cannot.
           identity: {
-            key: `admin:${wsId}:admin`,
+            key: "admin:registration",
             name: "admin",
-            kind: "admin",
-            workspaceId: wsId
+            kind: "admin"
           }
         })
     });

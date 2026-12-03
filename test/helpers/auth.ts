@@ -1,6 +1,20 @@
 import { vi } from "vitest";
 import { SignJWT, exportJWK, generateKeyPair, importJWK, type JWK } from "jose";
 import { getPublicJwks } from "@/auth/agent-outbound";
+import type { UserAuthContext } from "@/auth";
+
+/** A caller's standing, zero-permission unless a spec says otherwise. */
+export function makeAuthCtx(
+  overrides: Partial<UserAuthContext> = {}
+): UserAuthContext {
+  return {
+    slackUserId: "U1",
+    displayName: null,
+    isPrimaryOwner: false,
+    isOrgAdmin: false,
+    ...overrides
+  };
+}
 
 export interface TestKey {
   privateKey: CryptoKey;

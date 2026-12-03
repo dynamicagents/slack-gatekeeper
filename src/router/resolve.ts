@@ -1,15 +1,13 @@
 import type { AgentRow } from "@/db/models/agents";
 import { getAgent, getAgentsForChannel } from "@/db/models/agents";
-import { getWorkspaceByAdminChannel } from "@/db/models/workspaces";
+import { isAdminChannel } from "@/db/models/app-configs";
 import { getSlackChannelName } from "@/db/models/channels";
 import { findAllAgentNameMentions } from "./parse";
 
-/** A resolved agent target plus the cleaned prompt and workspace scope. */
+/** A resolved agent target plus the cleaned prompt. */
 export interface ResolvedTarget {
   kind: "agent";
   agent: AgentRow;
-  /** Workspace scope for the agent. */
-  workspaceId: number | null;
   /** Original user text. */
   text: string;
   /** Display name of the channel, resolved once for the whole fan-out. */
@@ -34,8 +32,8 @@ export function isDmChannel(channelId: string): boolean {
  * Selection:
  *   - `channel_messages` agents on the channel → always.
  *   - `mention` agents on the channel → only when named (machine or display name).
- *   - Admin channels → `admin` built-in (always; it's a channel_messages agent).
- *   - DMs            → `onboarding` built-in (always; a DM is an implicit mention).
+ *   - The admin channel → `admin` built-in (always; it's a channel_messages agent).
+ *   - DMs               → `onboarding` built-in (always; a DM is an implicit mention).
  * Returns an empty list when nothing applies — the caller stays silent.
  */
 export async function resolveTargets(
@@ -43,59 +41,61 @@ export async function resolveTargets(
 ): Promise<ResolvedTarget[]> {
   const text = input.text;
   const channelEntries = await getAgentsForChannel(input.channelId);
-  const ws = await getWorkspaceByAdminChannel(input.channelId);
+  const isAdmin = await isAdminChannel(input.channelId);
   const isDm = isDmChannel(input.channelId);
   const channelName = await getSlackChannelName(input.channelId);
 
   const byName = new Map<string, ResolvedTarget>();
-  const add = (agent: AgentRow, workspaceId: number | null) => {
+  const add = (agent: AgentRow) => {
     if (!byName.has(agent.name))
       byName.set(agent.name, {
         kind: "agent",
         agent,
-        workspaceId,
         text,
         channelName
       });
   };
 
   // Channel agents: proactive always; mention-only when named (machine or display).
-  const mentionNames = channelEntries.flatMap((e) => {
-    const names = [e.agent.name];
-    if (e.agent.displayName) names.push(e.agent.displayName);
+  const mentionNames = channelEntries.flatMap((a) => {
+    const names = [a.name];
+    if (a.displayName) names.push(a.displayName);
     return names;
   });
   const mentioned = new Set(
     findAllAgentNameMentions(text, mentionNames).map((n) => n.toLowerCase())
   );
-  for (const entry of channelEntries) {
-    if (entry.agent.notifyOn === "channel_messages") {
-      add(entry.agent, entry.workspaceId);
+  for (const agent of channelEntries) {
+    if (agent.notifyOn === "channel_messages") {
+      add(agent);
       continue;
     }
 
     if (
-      mentioned.has(entry.agent.name) ||
-      (entry.agent.displayName != null &&
-        mentioned.has(entry.agent.displayName.toLowerCase()))
+      mentioned.has(agent.name) ||
+      (agent.displayName != null &&
+        mentioned.has(agent.displayName.toLowerCase()))
     ) {
-      add(entry.agent, entry.workspaceId);
+      add(agent);
     }
   }
 
-  // Admin channel → admin built-in (proactive co-worker). Its workspace-specific
-  // avatar and display name are NOT layered on here: the admin is a single shared
-  // registry row and how it renders is resolved at delivery time from the
-  // workspace it posts into (see `agentRenderIdentity`). Overriding the row here
-  // too would be a second source of truth for the same thing.
-  if (ws) {
+  // The admin channel → admin built-in (proactive co-worker). This is the first
+  // of the three independent checks that keep the admin's tools inside its own
+  // channel; dispatch and the mounted tenant are the other two.
+  //
+  // Its avatar and display name are NOT layered on here: the admin's are stored
+  // apart from its shared registry row, and which to render is resolved at
+  // delivery time (see `agentRenderIdentity`). Overriding the row here too would
+  // be a second source of truth for the same thing.
+  if (isAdmin) {
     const admin = await getAgent("admin");
-    if (admin?.enabled) add(admin, ws.id);
+    if (admin?.enabled) add(admin);
   }
   // DM → onboarding built-in (DM is an implicit mention).
   if (isDm) {
     const onboarding = await getAgent("onboarding");
-    if (onboarding?.enabled) add(onboarding, null);
+    if (onboarding?.enabled) add(onboarding);
   }
 
   return [...byName.values()];

@@ -10,7 +10,7 @@ import {
 import {
   getPublicUrl,
   getAllowedRemoteAgentDomains
-} from "@/db/models/workspace-configs";
+} from "@/db/models/app-configs";
 import {
   verifyAgentCallbackToken,
   AgentCallbackAuthError

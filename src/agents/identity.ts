@@ -1,7 +1,5 @@
-import type {
-  GatekeeperIdentity,
-  RemoteIdentity
-} from "@dynamicagents/g2a-protocol";
+import type { GatekeeperIdentity } from "@dynamicagents/g2a-protocol";
+import type { GatekeeperAgentIdentity } from "@/auth/agent-outbound";
 
 /**
  * The identity the gatekeeper mints for a built-in tenant, and the one place its
@@ -9,13 +7,13 @@ import type {
  *
  * Core names every object a task touches — the task host, the step agent — by
  * the caller's *scope*, which composes the verified `iss` origin with this key
- * (`https://slack.loopingai.org#admin:7`). The key is still the grain of a
- * built-in's memory, since one gatekeeper signs for all of them: the admin keeps
- * one per workspace and onboarding one per direct-message channel. Both are
- * named by a channel because a cancel or an answered question knows the channel
- * and nothing about the person. Changing a shape below re-keys that tenant and
- * its history starts empty — as did taking core 0.17, which put the origin in
- * front of every name.
+ * (`https://slack.loopingai.org#admin`). The key is still the grain of a
+ * built-in's memory, since one gatekeeper signs for all of them: there is one
+ * admin, and onboarding keeps one instance per direct-message channel, named by
+ * the channel because a cancel or an answered question knows the channel and
+ * nothing about the person. Changing a shape below re-keys that tenant and its
+ * history starts empty — as did taking core 0.17, which put the origin in front
+ * of every name, and as did dropping the workspace this key used to carry.
  *
  * `kind: "local"` is what separates a built-in's token from a remote agent's.
  * The mounted tenants accept nothing else (see `./worker.ts`), so a remote row
@@ -26,28 +24,31 @@ export const BUILTIN_KIND = "local";
 /** The tenants this Worker hosts. */
 export type BuiltinTenant = "admin" | "onboarding";
 
-export function adminIdentity(wsId: number): RemoteIdentity {
+/**
+ * The admin's instance key. A constant, because there is one admin: it used to
+ * name a workspace (`admin:0`), and the only thing that may be minted or
+ * accepted for the admin now is this exact string — see {@link isAdminKey}.
+ */
+const ADMIN_KEY = "admin";
+
+export function adminIdentity(): GatekeeperAgentIdentity {
   return {
-    key: `admin:${wsId}`,
+    key: ADMIN_KEY,
     name: "admin",
-    kind: BUILTIN_KIND,
-    workspaceId: wsId
+    kind: BUILTIN_KIND
   };
 }
 
 export function onboardingIdentity(
-  dmChannelId: string,
-  workspaceId: number
-): RemoteIdentity {
+  dmChannelId: string
+): GatekeeperAgentIdentity {
   return {
     key: `onboarding:${dmChannelId}`,
     name: "onboarding",
-    kind: BUILTIN_KIND,
-    workspaceId
+    kind: BUILTIN_KIND
   };
 }
 
-const ADMIN_KEY = /^admin:(\d+)$/;
 const ONBOARDING_KEY = /^onboarding:(D[A-Z0-9]+)$/;
 
 /** What core joins a scope's two halves on, and the only copy of it here. */
@@ -73,10 +74,17 @@ export function callerKeyOf(scope: string): string {
   return at === -1 ? scope : scope.slice(at + SCOPE_SEPARATOR.length);
 }
 
-/** The workspace an admin key names, or null for anything else. */
-export function adminWorkspaceOf(key: string | undefined): number | null {
-  const m = key ? ADMIN_KEY.exec(key) : null;
-  return m ? Number(m[1]) : null;
+/**
+ * Whether a key is the admin's — by equality, not by shape.
+ *
+ * There is one admin instance, so there is one key that names it, and anything
+ * else is somebody else. `admin:0` and `admin:1` are what the per-workspace
+ * instances were called and are rejected here like any other string; so is the
+ * `admin:registration` identity the card verifier signs with, which is the point
+ * of giving that one a key of its own.
+ */
+export function isAdminKey(key: string | undefined): boolean {
+  return key === ADMIN_KEY;
 }
 
 /** The direct-message channel an onboarding key names, or null for anything else. */
@@ -92,6 +100,6 @@ export function isBuiltinIdentity(
 ): boolean {
   if (identity.kind !== BUILTIN_KIND) return false;
   return tenant === "admin"
-    ? adminWorkspaceOf(identity.key) !== null
+    ? isAdminKey(identity.key)
     : onboardingChannelOf(identity.key) !== null;
 }

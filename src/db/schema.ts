@@ -17,10 +17,17 @@ const timestamp = (name: string) =>
 
 /**
  * Workspaces — logical sub-orgs, each mapped to a Slack admin channel.
- * `id` is OUR id (not a Slack team id). It's a plain INTEGER PRIMARY KEY, i.e.
- * the SQLite rowid: omit it on insert and SQLite assigns max(id)+1. `0`
- * (ORG_WORKSPACE_ID) is seeded explicitly, so new rows auto-allocate from 1.
- * Membership of a workspace's `adminChannelId` ⇒ admin of that workspace.
+ *
+ * **Nothing reads or writes this table.** The product has one admin channel, in
+ * `workspace_configs` under `admin_channel_id`, and one registry; the two
+ * workspaces that existed were collapsed into it. The rows are left here for the
+ * same reason `hitl_requests` is: a migration that drops a table runs *before*
+ * the Worker that stopped reading it is published, so the drop is a later
+ * release's, not this one's. Until then they are also the record of which
+ * channel the retired admin answered in.
+ *
+ * `id` was OUR id (never a Slack team id): a plain INTEGER PRIMARY KEY, i.e. the
+ * SQLite rowid, with `0` seeded explicitly so new rows auto-allocated from 1.
  */
 export const workspaces = sqliteTable("workspaces", {
   id: integer("id").primaryKey(),
@@ -32,8 +39,14 @@ export const workspaces = sqliteTable("workspaces", {
 
 /**
  * Global Slack user registry, keyed by the stable Slack user id (`U…`).
- * Owner/admin flags are authoritative from `users.list` (reconcile); membership
- * events only ever upsert the id, never these flags.
+ *
+ * `isPrimaryOwner` is authoritative from `users.list` (reconcile), and a
+ * membership event never writes it. `isOrgAdmin` is the exception, and the
+ * exception is the point: it holds membership of the admin channel, which *is*
+ * the admin permission, so the lifecycle workflow writes it the moment somebody
+ * joins or leaves rather than leaving them to find out at the next nightly run.
+ * Reconcile derives the same value from the same channel and so repairs any
+ * event it missed.
  */
 export const slackUsers = sqliteTable("slack_users", {
   slackUserId: text("slack_user_id").primaryKey(),
@@ -68,11 +81,14 @@ export const slackChannels = sqliteTable(
 );
 
 /**
- * Workspace admins — one row per (workspace, user). This join table IS the
- * source of `adminWorkspaces`; being a member of a workspace's admin channel
- * lands a row here. D1 enforces foreign keys at runtime and these are declared
- * `ON DELETE no action`, so cascades are done explicitly in code — a parent
- * delete is rejected outright while children still reference it.
+ * Workspace admins — one row per (workspace, user).
+ *
+ * **Nothing reads or writes this table.** Administering the agents is membership
+ * of the one admin channel, and that is `slack_users.is_org_admin`, which
+ * reconcile already derived from the same membership — so this join table said
+ * the same thing twice. Dropped by the same later release as `workspaces`, and
+ * until then it is the list of who administered the retired workspace and so who
+ * may want inviting to the channel that survived.
  */
 export const workspaceAdmins = sqliteTable(
   "workspace_admins",
@@ -155,6 +171,10 @@ export const agents = sqliteTable(
     // path that forgets this column fails loudly instead of quietly storing an
     // hour. Rows that predate the column were backfilled once, by 0021's rebuild.
     taskDeadlineSeconds: integer("task_deadline_seconds").notNull(),
+    // Unread. Every agent is in the one registry the one admin manages; this
+    // column is written with a constant (`LEGACY_WORKSPACE_ID` in
+    // `src/db/models/agents.ts`) only because it is `NOT NULL`, and the
+    // migration that drops it rebuilds this table. Its index goes with it.
     workspaceId: integer("workspace_id")
       .notNull()
       .references(() => workspaces.id),
@@ -179,6 +199,7 @@ export const agentChannels = sqliteTable(
     agentName: text("agent_name")
       .notNull()
       .references(() => agents.name),
+    // Unread, like `agents.workspace_id`, and dropped by the same migration.
     workspaceId: integer("workspace_id").references(() => workspaces.id),
     createdAt: timestamp("created_at")
   },
@@ -219,8 +240,8 @@ export const STARTED_BY_UNKNOWN = "unknown";
  * updates (non-terminal `state`) followed by a terminal Task. This row is how the
  * callback recovers where to post (channel/thread) and which 🛑 to clear
  * (`eventId`). Callback rendering identity is resolved from current state at
- * delivery time via `agentRenderIdentity` (the agent row, plus the workspace's
- * admin overrides), never carried over from dispatch.
+ * delivery time via `agentRenderIdentity` (the agent row, plus the admin's own
+ * overrides), never carried over from dispatch.
  *
  * Keyed by the gatekeeper-generated `token` (the value the remote echoes back).
  * The row stays `pending` across intermediate updates and is marked `completed`
@@ -437,13 +458,19 @@ export const hitlForms = sqliteTable(
 );
 
 /**
- * Per-workspace key/value configuration store. The composite PK
- * `(workspace_id, key)` allows each workspace to hold independent values for
- * the same key (e.g. ws0 stores the global Slack team anchor). The value
- * column is NOT NULL — absence of a key is represented by no row, not a null.
+ * The deployment's key/value configuration store — the Slack team anchor, the
+ * public URL, the admin channel, the approved agent domains, and the admin
+ * agent's own name and avatar. The value column is NOT NULL: absence of a key is
+ * represented by no row, not a null.
+ *
+ * The composite PK `(workspace_id, key)` let each workspace hold its own value
+ * for a key. Nothing scopes by it now — `src/db/models/app-configs.ts` writes
+ * and reads one scope — and the migration that drops the column rebuilds this
+ * table keyed by `key` alone. That migration is a later release's, for the
+ * reason given on `workspaces`.
  *
  * System keys (written only by internal code) are exported from
- * `src/db/models/workspace-configs.ts` under `SystemConfigKeys`; ad-hoc
+ * `src/db/models/app-configs.ts` under `SystemConfigKeys`; ad-hoc
  * admin/operator keys live alongside them without coupling the schema.
  */
 export const workspaceConfigs = sqliteTable(

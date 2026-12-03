@@ -181,7 +181,7 @@ ARCHITECTURE.md   # Agent design, routing, and future A2A layer
 ## What's included
 
 - **Slack webhook handler** — URL verification + event routing
-- **Built-in agents** — an admin agent per workspace and an onboarding concierge per DM, running on [`@dynamicagents/core`](https://github.com/dynamicagents/core) and OpenAI `gpt-6-luna` through AI Gateway (no provider API key in the Worker)
+- **Built-in agents** — an admin agent for the agent registry and an onboarding concierge per DM, running on [`@dynamicagents/core`](https://github.com/dynamicagents/core) and OpenAI `gpt-6-luna` through AI Gateway (no provider API key in the Worker)
 - **Task scheduling** — One-time, delayed, and cron-based reminders posted back to Slack
 - **Durable Object persistence** — SQLite-backed state via the Agents SDK
 - **CI/CD** — GitHub Actions sanity check (format + lint + TypeScript) on every push, and automatic deploy to Cloudflare on every green merge to `main`
@@ -198,19 +198,19 @@ Register it with this gatekeeper using its **endpoint** and its **tenant id** �
 
 ---
 
-## Workspace invariant — one Worker, one Slack workspace
+## One Worker, one Slack workspace
 
-A deployed instance of this gatekeeper is **permanently bound to a single Slack workspace** (team ID). On the first `reconcile()` run, the bot's workspace is pinned as a write-once anchor in D1. Every subsequent reconcile, and every inbound Slack event, asserts this anchor. A mismatch causes an immediate abort — no registry writes occur.
+A deployed instance of this gatekeeper is **permanently bound to a single Slack workspace** (team ID) — the only sense in which "workspace" means anything here, now that the gatekeeper has one agent registry and one admin channel rather than sub-workspaces of its own. On the first `reconcile()` run, the bot's workspace is pinned as a write-once anchor in D1. Every subsequent reconcile, and every inbound Slack event, asserts this anchor. A mismatch causes an immediate abort — no registry writes occur.
 
 This is intentional. Every channel ID, user ID, primary-owner flag, and auth assumption stored in D1 is workspace-specific. Swapping the bot token to a different workspace while reusing the same Worker state would silently corrupt all of that data.
 
-### Migrating to a new workspace
+### Migrating to a new Slack workspace
 
 There is no in-place migration path. The only safe approach is:
 
-1. **Export your current config** — ask the admin agent to list all workspace and agent configurations (channels, roles, agent IDs, etc.).
+1. **Export your current config** — ask the admin agent to list every agent and its configuration (channels, endpoints, tenant ids, approved domains).
 2. **Deploy a brand-new Worker** for the new workspace (`npx wrangler deploy` on a fresh clone, with new secrets).
-3. **Re-create your configuration** on the new Worker — paste the exported config into the admin agent on the new workspace and let it recreate the entries.
+3. **Re-create your configuration** on the new Worker — paste the exported config into the admin agent in the new Slack workspace and let it recreate the entries.
 4. **Delete the old Worker** if no longer needed. Note that some bindings are independent global primitives and must be deleted separately: **D1 databases** and **KV namespaces**. Secrets and Durable Objects are deleted automatically with the Worker.
 
 ---
