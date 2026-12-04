@@ -42,6 +42,8 @@ async function insertLegacyAgent(
       over.displayName === undefined ? "Legacy Agent" : over.displayName,
       over.iconUrl === undefined ? "https://gw.example.com/icon.jpg" : over.iconUrl,
       name,
+      // The card signing pin is a pair — a `jku` with no `kid` names no key — so
+      // `kid` follows `jku` rather than being set independently.
       over.jku === undefined ? "https://agent.example.com/jwks.json" : over.jku,
       over.jku === undefined ? "key-1" : null,
       over.workspaceId ?? 0
@@ -346,6 +348,23 @@ describe("0025 — unhook the workspace scope", () => {
     // The admin channel 0024 carried forward is still readable through it.
     await setConfig("admin_channel_id", "C_ADMIN");
     expect(await getConfig("admin_channel_id")).toBe("C_ADMIN");
+  });
+
+  it("refuses to run at all if a second config scope ever came back", async () => {
+    // The one state in which this migration fails: two rows sharing a `key` in
+    // different scopes, which the unique index on `key` alone cannot hold. 0024
+    // deleted every row outside scope 0 and nothing writes another, so this is
+    // unreachable — but it is the guard that makes the key-only upsert honest, so
+    // it is worth knowing that it bites and that it stops the deploy rather than
+    // quietly keeping one of the two values.
+    await env.DB.prepare(
+      "INSERT INTO workspace_configs (workspace_id, key, value) VALUES (0, 'public_url', 'https://zero')"
+    ).run();
+    await env.DB.prepare(
+      "INSERT INTO workspace_configs (workspace_id, key, value) VALUES (1, 'public_url', 'https://one')"
+    ).run();
+
+    await expect(applyPendingMigrations()).rejects.toThrow(/UNIQUE/i);
   });
 
   it("empties hitl_requests without dropping it, so a delete is not refused", async () => {

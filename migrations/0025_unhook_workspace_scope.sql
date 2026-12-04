@@ -19,13 +19,22 @@
 --
 -- What this does, in the order it matters:
 --
---   1. Empties `hitl_requests`. Superseded by `hitl_forms` since 0022 and read by
---      nothing; the release that publishes alongside this one stops deleting from
---      it in `unregisterAgent`, and a surviving row would then refuse an agent
---      deletion on its foreign key to `agents.name`. The rows were dumped before
---      this merged (see the pull request) — they are the prompt history from
---      before a prompt held a form. The table itself goes in 0026, for the same
---      reason the columns do.
+--   1. Empties `hitl_requests` — the only data this file does not carry forward,
+--      and the only irreversible thing it does. Those rows are the
+--      human-in-the-loop prompts from before a prompt held a form: superseded by
+--      `hitl_forms` in 0022, and read by nothing since.
+--
+--      *Dump them before merging the release that carries this file*, because the
+--      merge is what applies it and nothing here can check that you did:
+--
+--          npx wrangler d1 execute da-registry --remote --json \
+--            --command "SELECT * FROM hitl_requests" > hitl_requests.json
+--
+--      Emptied here rather than left for 0026 to drop along with the table,
+--      because the release that publishes alongside this one stops clearing it in
+--      `unregisterAgent`: the table still holds a foreign key to `agents.name`, so
+--      a surviving row would refuse an agent deletion until 0026 landed. The table
+--      itself goes in 0026, for the same reason the columns do.
 --
 --   2. Rebuilds `agents` with `workspace_id` as a plain nullable `integer`: no
 --      `NOT NULL`, no foreign key to `workspaces`, and `idx_agents_workspace_id`
@@ -66,7 +75,8 @@
 -- constraint would depend on ALTER TABLE RENAME rewriting the reference.
 --
 -- The whole file is one transaction, so the children are never observably empty
--- and a failure at any point rolls back to the pre-0025 state.
+-- and a failure at any point rolls back to the pre-0025 state — `hitl_requests`
+-- included, so a deploy that trips the guard in step 4 has not spent those rows.
 DELETE FROM `hitl_requests`;--> statement-breakpoint
 
 CREATE TABLE `__bkp_agent_channels` AS SELECT * FROM `agent_channels`;--> statement-breakpoint
