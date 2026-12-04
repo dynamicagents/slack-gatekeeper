@@ -203,14 +203,12 @@ describe("admin tools — agents_create / agents_read", () => {
   it("reads and writes every registered agent, whatever registered it", async () => {
     // The point of the collapse: an agent row the admin could not previously
     // see — one a second workspace's admin instance had registered — is now
-    // readable and writable like any other. Seeded straight into the registry,
-    // as that instance would have left it: workspace row and all, since D1
-    // enforces the foreign key this release still carries.
+    // readable and writable like any other. Seeded straight into the registry
+    // rather than through `agentsCreate`, which is all that is left to make a row
+    // foreign: there is no column to put it out of this admin's reach any more,
+    // which is the thing being asserted.
     await env.DB.prepare(
-      "INSERT OR IGNORE INTO workspaces (id, name) VALUES (1, 'ws1')"
-    ).run();
-    await env.DB.prepare(
-      "INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('legacy-ws1-agent', 'remote', 1, 'mention', 'https://example.com/legacy', 'main', 3600, 1)"
+      "INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds) VALUES ('legacy-ws1-agent', 'remote', 1, 'mention', 'https://example.com/legacy', 'main', 3600)"
     ).run();
 
     const read = (await agentsRead({ name: "legacy-ws1-agent" })) as {

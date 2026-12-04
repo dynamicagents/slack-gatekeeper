@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { env } from "cloudflare:workers";
-import { registerAgent } from "@/db/models/agents";
 import {
   createAgentTask,
   getAgentTaskByToken,
@@ -37,13 +36,15 @@ async function insertLegacyTask(
 beforeEach(async () => {
   // agent_tasks.agent_name is an FK, and the rebuild re-declares it — seed the
   // parent so both the copy and the inserts afterwards have one to satisfy.
-  await registerAgent({
-    name: "remoteagent",
-    kind: "remote",
-    a2aEndpoint: "https://agent.example.com/a2a",
-    tenantId: "main",
-    notifyOn: "mention"
-  });
+  //
+  // In SQL rather than through `registerAgent`, and for the same reason this file
+  // exists: at this schema `agents.workspace_id` is still `NOT NULL` with no
+  // default, and the model stopped writing it in 0025. A spec pinned to an older
+  // schema has to seed the way the code of that schema did.
+  await env.DB.prepare(
+    `INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id)
+     VALUES ('remoteagent', 'remote', 1, 'mention', 'https://agent.example.com/a2a', 'main', 3600, 0)`
+  ).run();
 });
 
 /** PRAGMA table_info for one column of one table. */

@@ -141,18 +141,23 @@ name are woken, the rest are skipped, and the thread is told so.
 Registry state lives in **D1** (`da-registry`, bound as `DB`), schema in `src/db/schema.ts`
 and migrations in `migrations/` (drizzle-generated; `npm run db:generate`).
 
-| Table               | Purpose                                                                                                                                                            |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `workspaces`        | Unread. The workspaces that preceded one admin channel; dropped by a later migration                                                                               |
-| `slack_users`       | Slack user profiles and permission flags — `is_org_admin` is admin-channel membership, written by the lifecycle workflow and by reconcile                          |
-| `slack_channels`    | Channel ids and names seen by the gatekeeper                                                                                                                       |
-| `workspace_admins`  | Unread. Superseded by `slack_users.is_org_admin`, which is the same membership; dropped by a later migration                                                       |
-| `agents`            | The agent registry — kind (`local`/`remote`), tenant, endpoint, card signing pin, `notify_on`, `task_deadline_seconds` (per-agent reply budget, 1 hour by default) |
-| `agent_channels`    | Which agents are allowed on which channels                                                                                                                         |
-| `agent_tasks`       | Correlation rows tying an A2A task back to its Slack message                                                                                                       |
-| `hitl_forms`        | Human-in-the-loop prompts: the form asked, its answers, each person's progress through a paged form, and its TTL                                                   |
-| `hitl_requests`     | Superseded by `hitl_forms` and no longer read; dropped by a later migration                                                                                        |
-| `workspace_configs` | The deployment's key/value config — team anchor, public URL, admin channel, agent domains, the admin's own name and avatar (`src/db/models/app-configs.ts`)        |
+| Table               | Purpose                                                                                                                                                                     |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `slack_users`       | Slack user profiles and permission flags — `is_org_admin` is admin-channel membership, written by the lifecycle workflow and by reconcile                                   |
+| `slack_channels`    | Channel ids and names seen by the gatekeeper                                                                                                                                |
+| `agents`            | The agent registry — kind (`local`/`remote`), tenant, endpoint, card signing pin, `notify_on`, `task_deadline_seconds` (per-agent reply budget, 1 hour by default)          |
+| `agent_channels`    | Which agents are allowed on which channels                                                                                                                                  |
+| `agent_tasks`       | Correlation rows tying an A2A task back to its Slack message                                                                                                                |
+| `hitl_forms`        | Human-in-the-loop prompts: the form asked, its answers, each person's progress through a paged form, and its TTL                                                            |
+| `workspace_configs` | The deployment's key/value config, keyed by `key` — team anchor, public URL, admin channel, agent domains, the admin's own name and avatar (`src/db/models/app-configs.ts`) |
+
+Three tables and three columns are in the database but not in `src/db/schema.ts`:
+`workspaces`, `workspace_admins`, `hitl_requests`, a nullable `workspace_id` on
+`agents` and `agent_channels`, and the `workspace_id` half of `workspace_configs`'
+primary key. Migration 0025 unhooked them — no index, no foreign key, nothing
+`NOT NULL` — and 0026 drops them in the release after it, which is the order a
+deploy forces: migrations are applied before the Worker that stops reading a
+column is published.
 
 Per-agent conversation history and memory are **not** in D1 — a built-in's live in
 its step agent's own SQLite storage, where core compacts history past a threshold
