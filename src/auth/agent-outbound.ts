@@ -44,31 +44,6 @@ const TOKEN_TTL_SECONDS = 120;
  */
 export type { RemoteIdentity };
 
-/**
- * What a caller hands this module: the minted identity, minus the one field this
- * gatekeeper has no value for.
- *
- * `RemoteIdentity.workspaceId` says which of the issuer's partitions the caller
- * belongs to, and this gatekeeper stopped having partitions. It leaves the wire
- * in `@dynamicagents/g2a-protocol@0.7.0`, which cannot be taken here until
- * `@dynamicagents/core` does — it pins `^0.6.0` and would otherwise be served a
- * second nested copy of the contract. So until then the field is filled once, in
- * {@link signGatekeeperToken}, with {@link GATEKEEPER_WORKSPACE_ID}, and nowhere
- * in the gatekeeper composes it.
- *
- * Taking 0.7.0 makes that one spread a compile error — `Omit` of a key that no
- * longer exists is not — so the uptake is a failing build and three deleted
- * lines rather than something to remember.
- */
-export type GatekeeperAgentIdentity = Omit<RemoteIdentity, "workspaceId">;
-
-/**
- * The partition id every token still carries, and the only workspace number
- * left in this Worker. See {@link GatekeeperAgentIdentity}: it is written to
- * satisfy a published type, read by nothing, and deleted with the protocol bump.
- */
-const GATEKEEPER_WORKSPACE_ID = 0;
-
 interface SignGatekeeperTokenArgs {
   /**
    * Intended recipient — the remote agent's **exact endpoint**, not its origin.
@@ -81,7 +56,7 @@ interface SignGatekeeperTokenArgs {
    */
   issuer: string;
   /** Stable gatekeeper-agent identity embedded under {@link IDENTITY_CLAIM}. */
-  identity: GatekeeperAgentIdentity;
+  identity: RemoteIdentity;
   /**
    * Which agent at `audience` this token authorizes, under {@link TENANT_CLAIM}.
    *
@@ -144,14 +119,7 @@ export async function signGatekeeperToken(
     // The claim keys are spelled by the package that owns them rather than
     // here, so the shape the remote parses and the shape this builds cannot
     // drift apart field by field.
-    new SignJWT(
-      gatekeeperTokenClaims(
-        // The one place a workspace id is still written — see
-        // `GatekeeperAgentIdentity`. Delete the spread with the 0.7.0 bump.
-        { ...args.identity, workspaceId: GATEKEEPER_WORKSPACE_ID },
-        args.tenant
-      )
-    )
+    new SignJWT(gatekeeperTokenClaims(args.identity, args.tenant))
       // jku (RFC 7515 §4.1.2): the URL of our public JWKS, embedded in the token so
       // remote agents can locate the verification key without separate configuration.
       .setProtectedHeader({

@@ -53,8 +53,10 @@ import { useStorageReset } from "../helpers/storage";
 import { choiceForm } from "../helpers/hitl";
 import { REACTION_SYNC_EVENT } from "@/workflows/reaction-helpers";
 import { verifiedCaller } from "@dynamicagents/core/a2a";
-import type { GatekeeperIdentity } from "@dynamicagents/g2a-protocol";
-import type { GatekeeperAgentIdentity } from "@/auth/agent-outbound";
+import type {
+  GatekeeperIdentity,
+  RemoteIdentity
+} from "@dynamicagents/g2a-protocol";
 import { adminIdentity, onboardingIdentity } from "@/agents/identity";
 
 useStorageReset();
@@ -362,7 +364,7 @@ describe("dispatchToAgent (built-in)", () => {
   it("the tenants refuse a token minted for a remote agent", async () => {
     // A remote row pointed at this origin with tenant `admin` carries a valid
     // gatekeeper token. Its identity says `remote`, which the mount refuses.
-    const evil: GatekeeperAgentIdentity = {
+    const evil: RemoteIdentity = {
       key: "remote:evil",
       name: "evil",
       kind: "remote"
@@ -1028,7 +1030,7 @@ describe("joinAgentTask (remote)", () => {
     threadTs: "1700.1",
     messageTs: "1700.2",
     user: user("U1"),
-    metadata: { agentKind: "remote" as const, tenant: "main", workspaceId: 0 }
+    metadata: { agentKind: "remote" as const, tenant: "main" }
   };
 
   /** The sync signals sent to the event's ReactionWorkflow. */

@@ -38,21 +38,6 @@ const IDENTITY = {
   kind: "remote"
 };
 
-/**
- * The one field the gatekeeper fills that it has no value for.
- *
- * `RemoteIdentity.workspaceId` names which of an issuer's partitions a caller
- * belongs to, and this gatekeeper stopped having partitions. It leaves the wire
- * in `@dynamicagents/g2a-protocol@0.7.0`, which cannot be installed here until
- * `@dynamicagents/core` takes it — so until then `signGatekeeperToken` writes a
- * zero, and this is what a remote actually receives.
- *
- * On the bump: delete this, and the spread below with it. The signer's own
- * spread becomes a compile error at the same moment, which is what makes the two
- * halves impossible to leave half-done.
- */
-const LEGACY_WORKSPACE_CLAIM = { workspaceId: 0 };
-
 async function mint(
   overrides: Partial<Parameters<typeof signGatekeeperToken>[0]> = {}
 ) {
@@ -73,10 +58,10 @@ describe("a minted token, read back through the protocol package", () => {
     const payload = decodeJwt(await mint()) as Record<string, unknown>;
 
     expect(readTenantClaim(payload)).toBe("generic");
-    expect(readIdentityClaim(payload)).toEqual({
-      ...IDENTITY,
-      ...LEGACY_WORKSPACE_CLAIM
-    });
+    // Exactly what was minted, field for field: the identity carries the caller
+    // and nothing about how this gatekeeper is organized internally, which is
+    // what `workspaceId` leaving the contract in 0.7.0 settled.
+    expect(readIdentityClaim(payload)).toEqual(IDENTITY);
   });
 
   it("signs with the one algorithm every verifier pins", async () => {

@@ -98,7 +98,10 @@ describe("signGatekeeperToken", () => {
     const identity = payload[IDENTITY_CLAIM] as Record<string, unknown>;
     expect(identity).not.toHaveProperty("slackUserId");
     expect(identity).not.toHaveProperty("displayName");
-    expect(identity.workspaceId).toBe(0);
+    // The whole claim, not a subset: the person on the other end travels
+    // unverified in the turn text, and nothing about how this gatekeeper is
+    // organized internally travels at all.
+    expect(Object.keys(identity).sort()).toEqual(["key", "kind", "name"]);
   });
 
   it("rejects a token presented to the wrong audience", async () => {

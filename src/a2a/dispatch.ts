@@ -7,7 +7,7 @@ import type { UserAuthContext } from "@/auth";
 import { env } from "cloudflare:workers";
 import {
   signGatekeeperToken,
-  type GatekeeperAgentIdentity
+  type RemoteIdentity
 } from "@/auth/agent-outbound";
 import { getAgent, type AgentRow } from "@/db/models/agents";
 import {
@@ -163,7 +163,7 @@ export function buildAgentInstanceKey(
 /** Canonical signed identity of the gatekeeper-agent instance calling remotely. */
 function buildRemoteIdentity(
   agent: Pick<DispatchAgentRef, "kind" | "name">
-): GatekeeperAgentIdentity {
+): RemoteIdentity {
   return {
     key: buildAgentInstanceKey(agent),
     name: agent.name,
@@ -176,7 +176,7 @@ function buildRemoteIdentity(
  * instance so sibling agents sharing one endpoint never collide.
  */
 function buildRemoteContextId(
-  identity: Pick<GatekeeperAgentIdentity, "key">,
+  identity: Pick<RemoteIdentity, "key">,
   channelId: string,
   threadTs: string
 ): string {
@@ -226,7 +226,7 @@ function isBuiltin(agent: Pick<AgentRow, "kind">): boolean {
 async function builtinIdentity(
   agent: Pick<DispatchAgentRef, "tenantId">,
   channelId: string
-): Promise<GatekeeperAgentIdentity | null> {
+): Promise<RemoteIdentity | null> {
   switch (agent.tenantId) {
     case "admin":
       return (await isAdminChannel(channelId)) ? adminIdentity() : null;
@@ -261,7 +261,7 @@ async function requireIssuer(): Promise<string> {
  */
 async function targetFor(
   agent: DispatchAgentRef,
-  identity: GatekeeperAgentIdentity,
+  identity: RemoteIdentity,
   acceptTimeoutMs?: number
 ): Promise<{ target: A2ARemoteTarget; issuer: string }> {
   // A refused endpoint is a verdict, not a missing precondition, so it is
@@ -300,7 +300,7 @@ async function targetFor(
 async function identityFor(
   agent: DispatchAgentRef,
   channelId: string
-): Promise<GatekeeperAgentIdentity | null> {
+): Promise<RemoteIdentity | null> {
   return isBuiltin(agent)
     ? builtinIdentity(agent, channelId)
     : buildRemoteIdentity(agent);

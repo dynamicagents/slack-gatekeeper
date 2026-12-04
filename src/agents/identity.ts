@@ -1,5 +1,7 @@
-import type { GatekeeperIdentity } from "@dynamicagents/g2a-protocol";
-import type { GatekeeperAgentIdentity } from "@/auth/agent-outbound";
+import type {
+  GatekeeperIdentity,
+  RemoteIdentity
+} from "@dynamicagents/g2a-protocol";
 
 /**
  * The identity the gatekeeper mints for a built-in tenant, and the one place its
@@ -31,7 +33,7 @@ export type BuiltinTenant = "admin" | "onboarding";
  */
 const ADMIN_KEY = "admin";
 
-export function adminIdentity(): GatekeeperAgentIdentity {
+export function adminIdentity(): RemoteIdentity {
   return {
     key: ADMIN_KEY,
     name: "admin",
@@ -39,9 +41,7 @@ export function adminIdentity(): GatekeeperAgentIdentity {
   };
 }
 
-export function onboardingIdentity(
-  dmChannelId: string
-): GatekeeperAgentIdentity {
+export function onboardingIdentity(dmChannelId: string): RemoteIdentity {
   return {
     key: `onboarding:${dmChannelId}`,
     name: "onboarding",
