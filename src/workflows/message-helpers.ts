@@ -60,8 +60,6 @@ function agentUnreachableText(agentName: string, error: string): string {
 // One agent's resolved dispatch target (must be Rpc.Serializable).
 export interface AgentPlan {
   agent: DispatchAgentRef;
-  /** Workspace scope of the agent; null = org-wide (onboarding). */
-  workspaceId: number | null;
   text: string;
   /** Channel display name, resolved once in resolveMessage for the fan-out. */
   channelName: string | null;
@@ -143,10 +141,8 @@ export async function resolveMessage(
       name: t.agent.name,
       kind: t.agent.kind,
       a2aEndpoint: t.agent.a2aEndpoint,
-      tenantId: t.agent.tenantId,
-      workspaceId: t.agent.workspaceId
+      tenantId: t.agent.tenantId
     },
-    workspaceId: t.workspaceId,
     text: feedText(p),
     channelName: t.channelName,
     user
@@ -301,15 +297,7 @@ function payloadFor(
   ) {
     metadata = { agentKind: "local", tenant: plan.agent.tenantId };
   } else {
-    const { workspaceId } = plan;
-    if (workspaceId == null) {
-      throw new Error("BUG: remote agent resolved without a workspaceId");
-    }
-    metadata = {
-      agentKind: "remote",
-      tenant: plan.agent.tenantId,
-      workspaceId
-    };
+    metadata = { agentKind: "remote", tenant: plan.agent.tenantId };
   }
 
   return {
@@ -468,8 +456,7 @@ export async function cancelTaskRow(
     name: agent.name,
     kind: agent.kind,
     a2aEndpoint: agent.a2aEndpoint,
-    tenantId: agent.tenantId,
-    workspaceId: agent.workspaceId
+    tenantId: agent.tenantId
   };
 
   let taskId = row.taskId;

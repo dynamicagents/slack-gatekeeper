@@ -9,18 +9,17 @@ import {
 afterEach(() => vi.restoreAllMocks());
 
 describe("buildAvatarPrompt", () => {
-  it("includes the workspace name and the caller's art direction", () => {
+  it("names the admin it is for, and carries the caller's art direction", () => {
     const p = buildAvatarPrompt({
-      workspaceName: "Acme Corp",
       instructions: "friendly blue robot"
     });
-    expect(p).toContain("Acme Corp");
+    expect(p).toContain("admin assistant");
     expect(p).toContain("friendly blue robot");
   });
 
   it("omits absent instructions without leaving a gap", () => {
-    const p = buildAvatarPrompt({ workspaceName: "Acme Corp" });
-    expect(p).toContain("Acme Corp");
+    const p = buildAvatarPrompt({});
+    expect(p).toContain("admin assistant");
     expect(p).not.toContain("undefined");
   });
 });

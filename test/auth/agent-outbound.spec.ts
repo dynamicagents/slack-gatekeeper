@@ -42,8 +42,7 @@ describe("signGatekeeperToken", () => {
       identity: {
         key: "custom:7:analytics",
         name: "analytics",
-        kind: "remote",
-        workspaceId: 7
+        kind: "remote"
       }
     });
 
@@ -72,8 +71,7 @@ describe("signGatekeeperToken", () => {
     expect(identity).toMatchObject({
       key: "custom:7:analytics",
       name: "analytics",
-      kind: "remote",
-      workspaceId: 7
+      kind: "remote"
     });
   });
 
@@ -85,8 +83,7 @@ describe("signGatekeeperToken", () => {
       identity: {
         key: "custom:0:shared-endpoint",
         name: "shared-endpoint",
-        kind: "remote",
-        workspaceId: 0
+        kind: "remote"
       }
     });
     const { payload } = await jwtVerify(
@@ -101,7 +98,10 @@ describe("signGatekeeperToken", () => {
     const identity = payload[IDENTITY_CLAIM] as Record<string, unknown>;
     expect(identity).not.toHaveProperty("slackUserId");
     expect(identity).not.toHaveProperty("displayName");
-    expect(identity.workspaceId).toBe(0);
+    // The whole claim, not a subset: the person on the other end travels
+    // unverified in the turn text, and nothing about how this gatekeeper is
+    // organized internally travels at all.
+    expect(Object.keys(identity).sort()).toEqual(["key", "kind", "name"]);
   });
 
   it("rejects a token presented to the wrong audience", async () => {
@@ -112,8 +112,7 @@ describe("signGatekeeperToken", () => {
       identity: {
         key: "custom:0:demo",
         name: "demo",
-        kind: "remote",
-        workspaceId: 0
+        kind: "remote"
       }
     });
     await expect(
@@ -146,8 +145,7 @@ describe("signGatekeeperToken", () => {
         identity: {
           key: "custom:7:analytics",
           name: "analytics",
-          kind: "remote",
-          workspaceId: 7
+          kind: "remote"
         }
       });
       return jwtVerify(token, await importGatekeeperPublicKey(), {
@@ -188,8 +186,7 @@ describe("signGatekeeperToken", () => {
       identity: {
         key: "custom:0:demo",
         name: "demo",
-        kind: "remote",
-        workspaceId: 0
+        kind: "remote"
       }
     });
     const [h, p, s] = token.split(".");
@@ -214,8 +211,7 @@ describe("signGatekeeperToken", () => {
       identity: {
         key: "custom:0:demo",
         name: "demo",
-        kind: "remote",
-        workspaceId: 0
+        kind: "remote"
       }
     });
     // Advance past the 120s TTL.

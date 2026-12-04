@@ -33,8 +33,7 @@ beforeEach(async () => {
     kind: "remote",
     a2aEndpoint: "https://agent.example.com/a2a",
     tenantId: "main",
-    notifyOn: "mention",
-    workspaceId: 0
+    notifyOn: "mention"
   });
 });
 

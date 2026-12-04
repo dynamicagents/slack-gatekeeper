@@ -9,12 +9,11 @@ import {
   registerAgent,
   updateAgent
 } from "@/db/models/agents";
-import { upsertWorkspace } from "@/db/models/workspaces";
 import {
   getAdminDisplayName,
   setAdminDisplayName,
   setAdminIconUrl
-} from "@/db/models/workspace-configs";
+} from "@/db/models/app-configs";
 import { DEFAULT_TASK_DEADLINE_SECONDS } from "@/config";
 import { useStorageReset } from "../../helpers/storage";
 
@@ -78,7 +77,7 @@ describe("agents", () => {
       "INSERT INTO agent_channels (channel_id, agent_name) VALUES ('C_MAP', 'custom-x')"
     ).run();
     const all = await getAgentsForChannel("C_MAP");
-    expect(all.map((e) => e.agent.name)).toContain("custom-x");
+    expect(all.map((a) => a.name)).toContain("custom-x");
     expect(await getAgentInChannel("C_MAP", "custom-x")).not.toBeNull();
     expect(await getAgentInChannel("C_UNMAPPED", "custom-x")).toBeNull();
   });
@@ -128,8 +127,7 @@ describe("agents.task_deadline_seconds", () => {
       kind: "remote",
       a2aEndpoint: "https://example.com/nullable",
       tenantId: "main",
-      notifyOn: "mention",
-      workspaceId: 0
+      notifyOn: "mention"
     });
     await expect(
       env.DB.prepare(
@@ -146,8 +144,7 @@ describe("agents.task_deadline_seconds", () => {
       kind: "remote",
       a2aEndpoint: "https://example.com/deadline-default",
       tenantId: "main",
-      notifyOn: "mention",
-      workspaceId: 0
+      notifyOn: "mention"
     });
     expect(defaulted.taskDeadlineSeconds).toBe(DEFAULT_TASK_DEADLINE_SECONDS);
 
@@ -158,8 +155,7 @@ describe("agents.task_deadline_seconds", () => {
       a2aEndpoint: "https://example.com/deadline-chosen",
       tenantId: "main",
       notifyOn: "mention",
-      taskDeadlineSeconds: 7200,
-      workspaceId: 0
+      taskDeadlineSeconds: 7200
     });
     expect(chosen.taskDeadlineSeconds).toBe(7200);
 
@@ -189,8 +185,7 @@ describe("display names are sanitized at the write", () => {
       displayName: "<!channel> Helper",
       a2aEndpoint: "https://bcast-register.example.com/a2a",
       tenantId: "main",
-      notifyOn: "mention",
-      workspaceId: 0
+      notifyOn: "mention"
     });
     expect(row.displayName).toBe("channel Helper");
     const stored = await env.DB.prepare(
@@ -206,66 +201,79 @@ describe("display names are sanitized at the write", () => {
       displayName: "Fine",
       a2aEndpoint: "https://bcast-update.example.com/a2a",
       tenantId: "main",
-      notifyOn: "mention",
-      workspaceId: 0
+      notifyOn: "mention"
     });
     await updateAgent("bcast-update", { displayName: "<!here>\nHelper" });
     expect((await getAgent("bcast-update"))?.displayName).toBe("here Helper");
   });
 
   it("setAdminDisplayName neutralizes the config value", async () => {
-    await upsertWorkspace({ id: 24, name: "ws24", adminChannelId: null });
-    await setAdminDisplayName(24, "@channel");
-    expect(await getAdminDisplayName(24)).toBe("channel");
+    await setAdminDisplayName("@channel");
+    expect(await getAdminDisplayName()).toBe("channel");
   });
 });
 
 describe("agentRenderIdentity", () => {
-  it("layers the workspace's avatar and name onto the shared admin row", async () => {
-    await upsertWorkspace({
-      id: 21,
-      name: "ws21",
-      adminChannelId: "C_WS21_ADMIN"
-    });
-    await setAdminDisplayName(21, "Ops Bot");
-    await setAdminIconUrl(21, "https://gw.example.com/icons/21/admin/aa.jpg");
+  it("layers the admin's own avatar and name onto its shared row", async () => {
+    await setAdminDisplayName("Ops Bot");
+    await setAdminIconUrl("https://gw.example.com/icons/admin/aa.jpg");
 
     const admin = await getAgent("admin");
-    expect(await agentRenderIdentity(admin!, "C_WS21_ADMIN")).toEqual({
+    expect(await agentRenderIdentity(admin!)).toEqual({
       displayName: "Ops Bot",
-      iconUrl: "https://gw.example.com/icons/21/admin/aa.jpg"
+      iconUrl: "https://gw.example.com/icons/admin/aa.jpg"
     });
   });
 
-  it("keeps each workspace's admin identity independent", async () => {
-    await upsertWorkspace({
-      id: 22,
-      name: "ws22",
-      adminChannelId: "C_WS22_ADMIN"
-    });
-    await upsertWorkspace({
-      id: 23,
-      name: "ws23",
-      adminChannelId: "C_WS23_ADMIN"
-    });
-    await setAdminIconUrl(22, "https://gw.example.com/icons/22/admin/bb.jpg");
+  it("falls back to the registry row for whichever half the admin never set", async () => {
+    await setAdminIconUrl("https://gw.example.com/icons/admin/bb.jpg");
 
     const admin = await getAgent("admin");
-    // ws23 never generated one — it falls back to the registry row, not ws22's.
-    expect(await agentRenderIdentity(admin!, "C_WS23_ADMIN")).toEqual({
+    expect(await agentRenderIdentity(admin!)).toEqual({
       displayName: "Admin Agent",
+      iconUrl: "https://gw.example.com/icons/admin/bb.jpg"
+    });
+  });
+
+  it("uses the row as-is for a custom agent", async () => {
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO agents (name, kind, display_name, icon_url, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('custom-y', 'remote', 'Custom Y', 'https://gw.example.com/icons/custom-y/cc.jpg', 1, 'mention', 'https://example.com/y', 'main', 3600, 0)"
+    ).run();
+    const agent = await getAgent("custom-y");
+    expect(await agentRenderIdentity(agent!)).toEqual({
+      displayName: "Custom Y",
+      iconUrl: "https://gw.example.com/icons/custom-y/cc.jpg"
+    });
+  });
+
+  it("does not layer the admin's identity onto a remote agent whose tenant is `admin`", async () => {
+    // A tenant id names an agent at *its own* endpoint, and registration takes
+    // any string — so `admin` there says nothing about this deployment's admin.
+    // Deciding on the tenant alone would post this agent's replies under the
+    // name and avatar the real admin chose for itself.
+    await setAdminDisplayName("Ops Bot");
+    await setAdminIconUrl("https://gw.example.com/icons/admin/aa.jpg");
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO agents (name, kind, display_name, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('impostor', 'remote', 'Impostor', 1, 'mention', 'https://impostor.example.com/a2a', 'admin', 3600, 0)"
+    ).run();
+    const agent = await getAgent("impostor");
+    expect(agent?.tenantId).toBe("admin");
+    expect(await agentRenderIdentity(agent!)).toEqual({
+      displayName: "Impostor",
       iconUrl: null
     });
   });
 
-  it("uses the row as-is for a custom agent (its identity is not workspace-scoped)", async () => {
+  it("does not layer the admin's identity onto a custom agent", async () => {
+    await setAdminDisplayName("Ops Bot");
+    await setAdminIconUrl("https://gw.example.com/icons/admin/aa.jpg");
     await env.DB.prepare(
-      "INSERT OR IGNORE INTO agents (name, kind, display_name, icon_url, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('custom-y', 'remote', 'Custom Y', 'https://gw.example.com/icons/0/custom-y/cc.jpg', 1, 'mention', 'https://example.com/y', 'main', 3600, 0)"
+      "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('custom-w', 'remote', 1, 'mention', 'https://example.com/w', 'main', 3600, 0)"
     ).run();
-    const agent = await getAgent("custom-y");
-    expect(await agentRenderIdentity(agent!, "C_ANY")).toEqual({
-      displayName: "Custom Y",
-      iconUrl: "https://gw.example.com/icons/0/custom-y/cc.jpg"
+    const agent = await getAgent("custom-w");
+    expect(await agentRenderIdentity(agent!)).toEqual({
+      displayName: "custom-w",
+      iconUrl: null
     });
   });
 
@@ -274,7 +282,7 @@ describe("agentRenderIdentity", () => {
       "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('custom-z', 'remote', 1, 'mention', 'https://example.com/z', 'main', 3600, 0)"
     ).run();
     const agent = await getAgent("custom-z");
-    expect(await agentRenderIdentity(agent!, "C_ANY")).toEqual({
+    expect(await agentRenderIdentity(agent!)).toEqual({
       displayName: "custom-z",
       iconUrl: null
     });

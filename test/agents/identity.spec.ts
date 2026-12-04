@@ -1,8 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
   adminIdentity,
-  adminWorkspaceOf,
   callerKeyOf,
+  isAdminKey,
   isBuiltinIdentity,
   onboardingChannelOf,
   onboardingIdentity
@@ -13,36 +13,39 @@ import {
 // token — valid, signed by this same gatekeeper — out of the built-in tenants.
 
 describe("the built-in identities", () => {
-  it("names the admin by its workspace and onboarding by its DM channel", () => {
-    expect(adminIdentity(7)).toEqual({
-      key: "admin:7",
+  it("names the admin outright and onboarding by its DM channel", () => {
+    expect(adminIdentity()).toEqual({
+      key: "admin",
       name: "admin",
-      kind: "local",
-      workspaceId: 7
+      kind: "local"
     });
-    expect(onboardingIdentity("D123", 0)).toEqual({
+    expect(onboardingIdentity("D123")).toEqual({
       key: "onboarding:D123",
       name: "onboarding",
-      kind: "local",
-      workspaceId: 0
+      kind: "local"
     });
   });
 
   it("reads each key back, and nothing else", () => {
-    expect(adminWorkspaceOf("admin:7")).toBe(7);
-    expect(adminWorkspaceOf("admin:0")).toBe(0);
+    expect(isAdminKey("admin")).toBe(true);
     expect(onboardingChannelOf("onboarding:D123")).toBe("D123");
 
+    // By equality, not by shape: the per-workspace instances this replaced were
+    // `admin:0` and `admin:1`, and the card verifier signs as
+    // `admin:registration`. None of them is the admin.
     for (const key of [
       undefined,
       "",
       "admin:",
+      "admin:0",
+      "admin:1",
+      "admin:7",
+      "admin:registration",
       "admin:7:admin",
-      "admin:x",
-      "remote:7:admin",
+      "remote:admin",
       "onboarding:D123"
     ]) {
-      expect(adminWorkspaceOf(key)).toBeNull();
+      expect(isAdminKey(key)).toBe(false);
     }
     for (const key of [
       undefined,
@@ -50,38 +53,36 @@ describe("the built-in identities", () => {
       "onboarding:U123",
       "onboarding:D_1",
       "onboarding:d123",
-      "admin:7"
+      "admin"
     ]) {
       expect(onboardingChannelOf(key)).toBeNull();
     }
   });
 
   it("reads the key out of the scope core serves an object under", () => {
-    expect(callerKeyOf("https://gw.example.com#admin:7")).toBe("admin:7");
+    expect(callerKeyOf("https://gw.example.com#admin")).toBe("admin");
     expect(callerKeyOf("https://gw.example.com#onboarding:D123")).toBe(
       "onboarding:D123"
     );
 
     // The first `#` is the boundary: an origin cannot hold one, so a key that
     // does still comes back whole.
-    expect(callerKeyOf("https://gw.example.com#remote:0:a#b")).toBe(
-      "remote:0:a#b"
-    );
+    expect(callerKeyOf("https://gw.example.com#remote:a#b")).toBe("remote:a#b");
 
-    // Composed and read back is the identity, which is what the admin relies on
-    // to recover its workspace from its own name.
-    expect(adminWorkspaceOf(callerKeyOf("https://gw.test#admin:7"))).toBe(7);
+    // Composed and read back is the identity, which is what makes a name core
+    // served an object under judgeable at all.
+    expect(isAdminKey(callerKeyOf("https://gw.test#admin"))).toBe(true);
 
     // No separator: returned whole, so the shape checks stay the only judge.
-    expect(callerKeyOf("admin:7")).toBe("admin:7");
+    expect(callerKeyOf("admin")).toBe("admin");
     expect(callerKeyOf("")).toBe("");
   });
 });
 
 describe("isBuiltinIdentity", () => {
   it("accepts the identity minted for that tenant", () => {
-    expect(isBuiltinIdentity("admin", adminIdentity(3))).toBe(true);
-    expect(isBuiltinIdentity("onboarding", onboardingIdentity("D9", 0))).toBe(
+    expect(isBuiltinIdentity("admin", adminIdentity())).toBe(true);
+    expect(isBuiltinIdentity("onboarding", onboardingIdentity("D9"))).toBe(
       true
     );
   });
@@ -90,21 +91,40 @@ describe("isBuiltinIdentity", () => {
     // What a remote row registered against this origin with tenant `admin`
     // would carry: a real gatekeeper token, but `kind: "remote"`.
     expect(
-      isBuiltinIdentity("admin", { ...adminIdentity(3), kind: "remote" })
+      isBuiltinIdentity("admin", { ...adminIdentity(), kind: "remote" })
     ).toBe(false);
     expect(
       isBuiltinIdentity("admin", {
-        key: "remote:3:evil",
+        key: "remote:evil",
         name: "evil",
-        kind: "remote",
-        workspaceId: 3
+        kind: "remote"
       })
     ).toBe(false);
   });
 
   it("refuses one tenant's identity on the other", () => {
-    expect(isBuiltinIdentity("onboarding", adminIdentity(3))).toBe(false);
-    expect(isBuiltinIdentity("admin", onboardingIdentity("D9", 0))).toBe(false);
+    expect(isBuiltinIdentity("onboarding", adminIdentity())).toBe(false);
+    expect(isBuiltinIdentity("admin", onboardingIdentity("D9"))).toBe(false);
+  });
+
+  it("refuses the key the card verifier signs with", () => {
+    // `endpointVerifier` mints `admin:registration` to read a candidate agent's
+    // card. It is deliberately not the admin's key, so even if such a token were
+    // somehow aimed at this gatekeeper's own tenants it would stop here.
+    expect(
+      isBuiltinIdentity("admin", {
+        key: "admin:registration",
+        name: "admin",
+        kind: "admin"
+      })
+    ).toBe(false);
+    expect(
+      isBuiltinIdentity("admin", {
+        key: "admin:registration",
+        name: "admin",
+        kind: "local"
+      })
+    ).toBe(false);
   });
 
   it("refuses a missing or malformed key, and a missing kind", () => {
@@ -112,7 +132,7 @@ describe("isBuiltinIdentity", () => {
     expect(isBuiltinIdentity("admin", { kind: "local", key: "admin:" })).toBe(
       false
     );
-    expect(isBuiltinIdentity("admin", { key: "admin:3" })).toBe(false);
+    expect(isBuiltinIdentity("admin", { key: "admin" })).toBe(false);
     expect(isBuiltinIdentity("admin", {})).toBe(false);
   });
 });

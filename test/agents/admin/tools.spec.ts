@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { env } from "cloudflare:workers";
 import {
   agentsRead,
   agentsCreate,
@@ -8,8 +9,6 @@ import {
   agentsRegenerateAvatar,
   agentsDelete,
   agentsRepin,
-  workspaceRead,
-  workspaceCreate,
   agentsDomainsList,
   agentsDomainsAdd,
   agentsDomainsRemove,
@@ -18,25 +17,20 @@ import {
   buildAdminTools,
   type AdminToolDeps
 } from "@/agents/admin/tools";
-import {
-  ORG_WORKSPACE_ID,
-  setWorkspaceAdminChannel
-} from "@/db/models/workspaces";
 import { getAgent } from "@/db/models/agents";
 import { DEFAULT_TASK_DEADLINE_SECONDS } from "@/config";
 import {
+  setAdminChannelId,
   setPublicUrl,
   getAdminIconUrl,
   getAdminDisplayName
-} from "@/db/models/workspace-configs";
-import { freshWsId } from "../../helpers/workspace";
+} from "@/db/models/app-configs";
 import { useStorageReset } from "../../helpers/storage";
 
 useStorageReset();
 
-function deps(wsId: number): AdminToolDeps {
+function deps(): AdminToolDeps {
   return {
-    wsId,
     // Offline stub: pretend every endpoint serves a validly-signed card.
     verifyEndpoint: async (url) => ({
       pin: {
@@ -50,9 +44,8 @@ function deps(wsId: number): AdminToolDeps {
 }
 
 describe("admin tools — agents_create / agents_read", () => {
-  it("registers a custom agent scoped to the workspace and reads it back", async () => {
-    const wsId = await freshWsId("tools-ws-a");
-    const d = deps(wsId);
+  it("registers a custom agent and reads it back", async () => {
+    const d = deps();
     const reg = await agentsCreate(d, {
       name: "tool-agent-a",
       displayName: "Tool Agent A",
@@ -67,32 +60,38 @@ describe("admin tools — agents_create / agents_read", () => {
         name: string;
         kind: string;
         tenantId: string;
-        workspaceId: number;
       }>;
     };
-    const read = (await agentsRead(d, { name: "tool-agent-a" })) as ReadResult;
+    const read = (await agentsRead({ name: "tool-agent-a" })) as ReadResult;
     expect(read.agents).toHaveLength(1);
     expect(read.agents[0]).toMatchObject({
       name: "tool-agent-a",
       kind: "remote",
-      tenantId: "unregister_agent",
-      workspaceId: wsId
+      tenantId: "unregister_agent"
     });
 
     // The list path shapes rows separately from the by-name lookup, so it needs
     // its own assertion that tenantId — which addresses the agent at its
-    // endpoint — is surfaced too.
-    const listed = (await agentsRead(d, {})) as ReadResult;
-    expect(listed.agents).toEqual([
-      expect.objectContaining({
-        name: "tool-agent-a",
-        tenantId: "unregister_agent"
-      })
+    // endpoint — is surfaced too. It lists the whole registry, built-ins
+    // included: one admin, one registry, nothing to scope a listing by.
+    const listed = (await agentsRead({})) as ReadResult;
+    expect(listed.agents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "tool-agent-a",
+          tenantId: "unregister_agent"
+        })
+      ])
+    );
+    expect(listed.agents.map((a) => a.name).sort()).toEqual([
+      "admin",
+      "onboarding",
+      "tool-agent-a"
     ]);
   });
 
   it("refuses reserved/built-in names and duplicates", async () => {
-    const d = deps(ORG_WORKSPACE_ID);
+    const d = deps();
     expect(
       await agentsCreate(d, {
         name: "admin",
@@ -102,10 +101,8 @@ describe("admin tools — agents_create / agents_read", () => {
       })
     ).toHaveProperty("error");
     // built-in admin row cannot be modified
-    expect(await agentsDelete(d, { name: "admin" })).toHaveProperty("error");
-
-    const wsId = await freshWsId("tools-ws-dup");
-    const d2 = deps(wsId);
+    expect(await agentsDelete({ name: "admin" })).toHaveProperty("error");
+    const d2 = deps();
     await agentsCreate(d2, {
       name: "dup-agent",
       a2aEndpoint: "https://example.com/dup-agent",
@@ -123,8 +120,7 @@ describe("admin tools — agents_create / agents_read", () => {
   });
 
   it("adds and removes channels one at a time", async () => {
-    const wsId = await freshWsId("tools-ws-chan");
-    const d = deps(wsId);
+    const d = deps();
     await agentsCreate(d, {
       name: "chan-agent",
       a2aEndpoint: "https://example.com/chan-agent",
@@ -135,58 +131,44 @@ describe("admin tools — agents_create / agents_read", () => {
       name: "chan-agent",
       displayName: "Channeled"
     });
-    await agentsAllowChannel(d, {
+    await agentsAllowChannel({
       name: "chan-agent",
       channelId: "C_A"
     });
-    await agentsAllowChannel(d, {
+    await agentsAllowChannel({
       name: "chan-agent",
       channelId: "C_B"
     });
-    const afterAttach = (await agentsRead(d, { name: "chan-agent" })) as {
+    const afterAttach = (await agentsRead({ name: "chan-agent" })) as {
       agents: Array<{ displayName: string; channels: string[] }>;
     };
     expect(afterAttach.agents[0].displayName).toBe("Channeled");
     expect(afterAttach.agents[0].channels.sort()).toEqual(["C_A", "C_B"]);
 
-    await agentsRevokeChannel(d, {
+    await agentsRevokeChannel({
       name: "chan-agent",
       channelId: "C_A"
     });
-    const afterDetach = (await agentsRead(d, { name: "chan-agent" })) as {
+    const afterDetach = (await agentsRead({ name: "chan-agent" })) as {
       agents: Array<{ channels: string[] }>;
     };
     expect(afterDetach.agents[0].channels).toEqual(["C_B"]);
   });
 
-  it("rejects channel ops on built-in / cross-workspace agents", async () => {
-    const wsA = await freshWsId("tools-ws-chan-owner");
-    const wsB = await freshWsId("tools-ws-chan-other");
-    const owner = deps(wsA);
-    await agentsCreate(owner, {
-      name: "chan-owned",
-      a2aEndpoint: "https://example.com/chan-owned",
-      tenantId: "main",
-      notifyOn: "mention"
-    });
-    const other = deps(wsB);
+  it("rejects channel ops on a built-in, and on an agent that does not exist", async () => {
     expect(
-      await agentsAllowChannel(other, {
-        name: "chan-owned",
-        channelId: "C_X"
-      })
+      await agentsAllowChannel({ name: "admin", channelId: "C_X" })
     ).toHaveProperty("error");
     expect(
-      await agentsRevokeChannel(owner, {
-        name: "admin",
-        channelId: "C_X"
-      })
+      await agentsRevokeChannel({ name: "admin", channelId: "C_X" })
+    ).toHaveProperty("error");
+    expect(
+      await agentsAllowChannel({ name: "no-such-agent", channelId: "C_X" })
     ).toHaveProperty("error");
   });
 
   it("rejects agents_allow_channel for DM (onboarding) channels", async () => {
-    const wsId = await freshWsId("tools-ws-dm-guard");
-    const d = deps(wsId);
+    const d = deps();
     await agentsCreate(d, {
       name: "dm-guard-agent",
       a2aEndpoint: "https://example.com/dm-guard-agent",
@@ -194,7 +176,7 @@ describe("admin tools — agents_create / agents_read", () => {
       notifyOn: "mention"
     });
     expect(
-      await agentsAllowChannel(d, {
+      await agentsAllowChannel({
         name: "dm-guard-agent",
         channelId: "DABC123"
       })
@@ -202,36 +184,54 @@ describe("admin tools — agents_create / agents_read", () => {
   });
 
   it("rejects agents_allow_channel for admin channels", async () => {
-    const wsId = await freshWsId("tools-ws-admin-guard");
-    const d = deps(wsId);
+    const d = deps();
     await agentsCreate(d, {
       name: "admin-guard-agent",
       a2aEndpoint: "https://example.com/admin-guard-agent",
       tenantId: "main",
       notifyOn: "mention"
     });
-    await setWorkspaceAdminChannel(wsId, "C_ADMIN_CH");
+    await setAdminChannelId("C_ADMIN_CH");
     expect(
-      await agentsAllowChannel(d, {
+      await agentsAllowChannel({
         name: "admin-guard-agent",
         channelId: "C_ADMIN_CH"
       })
     ).toHaveProperty("error");
   });
 
-  it("cannot write to an agent in another workspace", async () => {
-    const wsA = await freshWsId("tools-ws-owner");
-    const wsB = await freshWsId("tools-ws-other");
-    const owner = deps(wsA);
-    await agentsCreate(owner, {
-      name: "wsa-agent",
-      a2aEndpoint: "https://example.com/wsa-agent",
-      tenantId: "main",
-      notifyOn: "mention"
-    });
-    const other = deps(wsB);
-    expect(await agentsDelete(other, { name: "wsa-agent" })).toHaveProperty(
-      "error"
+  it("reads and writes every registered agent, whatever registered it", async () => {
+    // The point of the collapse: an agent row the admin could not previously
+    // see — one a second workspace's admin instance had registered — is now
+    // readable and writable like any other. Seeded straight into the registry,
+    // as that instance would have left it: workspace row and all, since D1
+    // enforces the foreign key this release still carries.
+    await env.DB.prepare(
+      "INSERT OR IGNORE INTO workspaces (id, name) VALUES (1, 'ws1')"
+    ).run();
+    await env.DB.prepare(
+      "INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('legacy-ws1-agent', 'remote', 1, 'mention', 'https://example.com/legacy', 'main', 3600, 1)"
+    ).run();
+
+    const read = (await agentsRead({ name: "legacy-ws1-agent" })) as {
+      agents: Array<{ name: string }>;
+    };
+    expect(read.agents.map((a) => a.name)).toEqual(["legacy-ws1-agent"]);
+
+    const listed = (await agentsRead({})) as {
+      agents: Array<{ name: string }>;
+    };
+    expect(listed.agents.map((a) => a.name)).toContain("legacy-ws1-agent");
+
+    expect(
+      await agentsUpdate(deps(), {
+        name: "legacy-ws1-agent",
+        notifyOn: "channel_messages"
+      })
+    ).toHaveProperty("ok", true);
+    expect(await agentsDelete({ name: "legacy-ws1-agent" })).toHaveProperty(
+      "ok",
+      true
     );
   });
 });
@@ -244,8 +244,7 @@ describe("admin tools — per-agent task deadline", () => {
   }
 
   it("defaults to the gatekeeper's hour and surfaces it on read", async () => {
-    const wsId = await freshWsId("tools-ws-dl-default");
-    const d = deps(wsId);
+    const d = deps();
     await agentsCreate(d, {
       name: "dl-default-agent",
       a2aEndpoint: "https://example.com/dl-default-agent",
@@ -257,14 +256,13 @@ describe("admin tools — per-agent task deadline", () => {
       DEFAULT_TASK_DEADLINE_SECONDS
     );
     // A number the model can read, never null — there is no "no limit".
-    expect(
-      readDeadline(await agentsRead(d, { name: "dl-default-agent" }))
-    ).toBe(DEFAULT_TASK_DEADLINE_SECONDS);
+    expect(readDeadline(await agentsRead({ name: "dl-default-agent" }))).toBe(
+      DEFAULT_TASK_DEADLINE_SECONDS
+    );
   });
 
   it("stores a chosen deadline, changes it, and resets it to the default", async () => {
-    const wsId = await freshWsId("tools-ws-dl-set");
-    const d = deps(wsId);
+    const d = deps();
     const created = (await agentsCreate(d, {
       name: "dl-set-agent",
       a2aEndpoint: "https://example.com/dl-set-agent",
@@ -296,8 +294,7 @@ describe("admin tools — per-agent task deadline", () => {
   });
 
   it("refuses a value that is not a deadline, and has no upper bound", async () => {
-    const wsId = await freshWsId("tools-ws-dl-guard");
-    const d = deps(wsId);
+    const d = deps();
     await agentsCreate(d, {
       name: "dl-guard-agent",
       a2aEndpoint: "https://example.com/dl-guard-agent",
@@ -340,9 +337,8 @@ describe("admin tools — per-agent task deadline", () => {
     );
   });
 
-  it("refuses a built-in agent and another workspace's agent", async () => {
-    const wsId = await freshWsId("tools-ws-dl-deny");
-    const d = deps(wsId);
+  it("refuses a built-in agent, and an agent that is not registered", async () => {
+    const d = deps();
     // Built-ins keep the backfilled hour for good — `requireWritableAgent` is
     // what makes a changed deadline a remote-agent-only affair.
     expect(
@@ -352,30 +348,20 @@ describe("admin tools — per-agent task deadline", () => {
       DEFAULT_TASK_DEADLINE_SECONDS
     );
 
-    await agentsCreate(d, {
-      name: "dl-deny-agent",
-      a2aEndpoint: "https://example.com/dl-deny-agent",
-      tenantId: "main",
-      notifyOn: "mention"
-    });
-    const outsider = deps(wsId + 1000);
     expect(
-      await agentsUpdate(outsider, {
-        name: "dl-deny-agent",
+      await agentsUpdate(d, {
+        name: "no-such-agent",
         taskDeadlineSeconds: 60
       })
     ).toHaveProperty("error");
-    expect((await getAgent("dl-deny-agent"))?.taskDeadlineSeconds).toBe(
-      DEFAULT_TASK_DEADLINE_SECONDS
-    );
   });
 });
 
 describe("admin tools — agents_delete and agents_repin", () => {
   /** deps whose verifier reports whatever `kid` the card is meant to name. */
-  function depsWithKid(wsId: number, kid: string): AdminToolDeps {
+  function depsWithKid(kid: string): AdminToolDeps {
     return {
-      ...deps(wsId),
+      ...deps(),
       verifyEndpoint: async (url: string) => ({
         pin: {
           cardSigningJku: `${new URL(url).origin}/.well-known/jwks.json`,
@@ -398,11 +384,10 @@ describe("admin tools — agents_delete and agents_repin", () => {
   }
 
   it("agents_delete removes the agent", async () => {
-    const wsId = await freshWsId("del-ok");
-    const d = deps(wsId);
+    const d = deps();
     await registerCustom(d, "del-ok");
 
-    expect(await agentsDelete(d, { name: "del-ok" })).toMatchObject({
+    expect(await agentsDelete({ name: "del-ok" })).toMatchObject({
       ok: true,
       deleted: "del-ok"
     });
@@ -410,15 +395,12 @@ describe("admin tools — agents_delete and agents_repin", () => {
   });
 
   it("agents_delete refuses a built-in agent", async () => {
-    expect(
-      await agentsDelete(deps(ORG_WORKSPACE_ID), { name: "admin" })
-    ).toHaveProperty("error");
+    expect(await agentsDelete({ name: "admin" })).toHaveProperty("error");
   });
 
   it("agents_repin pins the key the card now advertises", async () => {
-    const wsId = await freshWsId("repin-new");
-    await registerCustom(deps(wsId), "repin-new");
-    const d = depsWithKid(wsId, "rotated-kid");
+    await registerCustom(deps(), "repin-new");
+    const d = depsWithKid("rotated-kid");
 
     const res = await agentsRepin(d, { name: "repin-new" });
 
@@ -435,8 +417,7 @@ describe("admin tools — agents_delete and agents_repin", () => {
   });
 
   it("agents_repin says there is nothing to change when the key still matches", async () => {
-    const wsId = await freshWsId("repin-same");
-    const d = depsWithKid(wsId, "test-kid");
+    const d = depsWithKid("test-kid");
     await registerCustom(d, "repin-same");
 
     const res = await agentsRepin(d, { name: "repin-same" });
@@ -446,10 +427,9 @@ describe("admin tools — agents_delete and agents_repin", () => {
   });
 
   it("agents_repin reports a card it cannot read", async () => {
-    const wsId = await freshWsId("repin-down");
-    await registerCustom(deps(wsId), "repin-down");
+    await registerCustom(deps(), "repin-down");
     const d: AdminToolDeps = {
-      ...deps(wsId),
+      ...deps(),
       verifyEndpoint: async () => {
         throw new Error("card fetch failed");
       }
@@ -460,14 +440,13 @@ describe("admin tools — agents_delete and agents_repin", () => {
   });
 
   it("agents_repin refuses a built-in agent and an unknown one", async () => {
-    const wsId = await freshWsId("repin-deny");
     expect(
-      await agentsRepin(depsWithKid(wsId, "k"), {
+      await agentsRepin(depsWithKid("k"), {
         name: "admin"
       })
     ).toHaveProperty("error");
     expect(
-      await agentsRepin(depsWithKid(wsId, "k"), { name: "anything" })
+      await agentsRepin(depsWithKid("k"), { name: "anything" })
     ).toHaveProperty("error");
   });
 });
@@ -475,15 +454,13 @@ describe("admin tools — agents_delete and agents_repin", () => {
 describe("admin tools — card-signing verification + pin (TOFU)", () => {
   /** deps with an explicit endpoint verifier (signed-card check seam). */
   function depsWith(
-    wsId: number,
     verifyEndpoint: AdminToolDeps["verifyEndpoint"]
   ): AdminToolDeps {
-    return { wsId, verifyEndpoint };
+    return { verifyEndpoint };
   }
 
   it("persists the verified signing pin on register", async () => {
-    const wsId = await freshWsId("tools-ws-pin");
-    const d = depsWith(wsId, async (url) => ({
+    const d = depsWith(async (url) => ({
       pin: {
         cardSigningJku: "https://signed.example.com/.well-known/jwks.json",
         cardSigningKid: "pin-kid-1"
@@ -507,8 +484,7 @@ describe("admin tools — card-signing verification + pin (TOFU)", () => {
   });
 
   it("rejects registration when card verification fails (unsigned/forged)", async () => {
-    const wsId = await freshWsId("tools-ws-unsigned");
-    const d = depsWith(wsId, async () => {
+    const d = depsWith(async () => {
       throw new Error("AgentCard is not signed");
     });
     const res = await agentsCreate(d, {
@@ -523,8 +499,7 @@ describe("admin tools — card-signing verification + pin (TOFU)", () => {
   });
 
   it("rejects re-pointing to an endpoint signed by a different key (TOFU)", async () => {
-    const wsId = await freshWsId("tools-ws-tofu");
-    const original = depsWith(wsId, async (url) => ({
+    const original = depsWith(async (url) => ({
       pin: {
         cardSigningJku: "https://a.example.com/.well-known/jwks.json",
         cardSigningKid: "key-A"
@@ -540,7 +515,7 @@ describe("admin tools — card-signing verification + pin (TOFU)", () => {
     });
 
     // A new endpoint that verifies — but with a DIFFERENT pinned identity.
-    const repointed = depsWith(wsId, async (url) => ({
+    const repointed = depsWith(async (url) => ({
       pin: {
         cardSigningJku: "https://b.example.com/.well-known/jwks.json",
         cardSigningKid: "key-B"
@@ -563,12 +538,11 @@ describe("admin tools — card-signing verification + pin (TOFU)", () => {
   });
 
   it("allows re-pointing to a new endpoint with the SAME pinned key", async () => {
-    const wsId = await freshWsId("tools-ws-tofu-ok");
     const pin = {
       cardSigningJku: "https://same.example.com/.well-known/jwks.json",
       cardSigningKid: "key-same"
     };
-    const d = depsWith(wsId, async (url) => ({
+    const d = depsWith(async (url) => ({
       pin,
       displayName: "Same Agent",
       endpoint: url
@@ -592,15 +566,13 @@ describe("admin tools — card-signing verification + pin (TOFU)", () => {
 
 describe("admin tools — derive displayName from card (iconUrl is never card-sourced)", () => {
   function depsWith(
-    wsId: number,
     verifyEndpoint: AdminToolDeps["verifyEndpoint"]
   ): AdminToolDeps {
-    return { wsId, verifyEndpoint };
+    return { verifyEndpoint };
   }
 
   it("uses card name as displayName and leaves iconUrl unset at register", async () => {
-    const wsId = await freshWsId("tools-ws-derive-a");
-    const d = depsWith(wsId, async (url) => ({
+    const d = depsWith(async (url) => ({
       pin: {
         cardSigningJku: "https://derive.example.com/.well-known/jwks.json",
         cardSigningKid: "k1"
@@ -621,8 +593,7 @@ describe("admin tools — derive displayName from card (iconUrl is never card-so
   });
 
   it("explicit displayName at register overrides the card name", async () => {
-    const wsId = await freshWsId("tools-ws-derive-b");
-    const d = depsWith(wsId, async (url) => ({
+    const d = depsWith(async (url) => ({
       pin: {
         cardSigningJku: "https://derive2.example.com/.well-known/jwks.json",
         cardSigningKid: "k2"
@@ -642,8 +613,7 @@ describe("admin tools — derive displayName from card (iconUrl is never card-so
   });
 
   it("rejects an admin-supplied displayName with a channel-wide mention", async () => {
-    const wsId = await freshWsId("tools-ws-derive-broadcast");
-    const d = depsWith(wsId, async (url) => ({
+    const d = depsWith(async (url) => ({
       pin: {
         cardSigningJku: "https://bcast.example.com/.well-known/jwks.json",
         cardSigningKid: "kb"
@@ -678,12 +648,11 @@ describe("admin tools — derive displayName from card (iconUrl is never card-so
   });
 
   it("endpoint update re-derives displayName but never touches iconUrl", async () => {
-    const wsId = await freshWsId("tools-ws-derive-c");
     const pin = {
       cardSigningJku: "https://rederive.example.com/.well-known/jwks.json",
       cardSigningKid: "k3"
     };
-    const d = depsWith(wsId, async (url) => ({
+    const d = depsWith(async (url) => ({
       pin,
       displayName: "New Card Name",
       endpoint: url
@@ -712,7 +681,7 @@ describe("admin tools — derive displayName from card (iconUrl is never card-so
     });
     const generated = (await getAgent("rederive-agent"))?.iconUrl;
     expect(generated).toBe(
-      `https://gw.example.com/icons/${wsId}/rederive-agent/deadbeefdeadbeef.jpg`
+      "https://gw.example.com/icons/rederive-agent/deadbeefdeadbeef.jpg"
     );
 
     await agentsUpdate(d, {
@@ -728,12 +697,11 @@ describe("admin tools — derive displayName from card (iconUrl is never card-so
   });
 
   it("explicit displayName on endpoint update overrides re-derived card name", async () => {
-    const wsId = await freshWsId("tools-ws-derive-d");
     const pin = {
       cardSigningJku: "https://override2.example.com/.well-known/jwks.json",
       cardSigningKid: "k4"
     };
-    const d = depsWith(wsId, async (url) => ({
+    const d = depsWith(async (url) => ({
       pin,
       displayName: "Card Name",
       endpoint: url
@@ -755,60 +723,33 @@ describe("admin tools — derive displayName from card (iconUrl is never card-so
   });
 });
 
-describe("admin tools — workspace_create instance scoping", () => {
-  it("the org instance can create a workspace", async () => {
-    const d = deps(ORG_WORKSPACE_ID);
-    const res = (await workspaceCreate(d, {
-      name: "tools-created-ws"
-    })) as { ok?: boolean; workspace?: { id: number } };
-    expect(res.ok).toBe(true);
-    expect(res.workspace?.id).toBeGreaterThan(ORG_WORKSPACE_ID);
-  });
-
-  it("a workspace instance cannot", async () => {
-    const d = deps(107);
-    expect(await workspaceCreate(d, { name: "should-fail" })).toHaveProperty(
-      "error"
-    );
-  });
-});
-
 describe("admin tools — buildAdminTools availability", () => {
-  const orgOnly = [
-    "workspace_create",
-    "workspace_set_admin_channel",
-    "agents_domains_list",
-    "agents_domains_add",
-    "agents_domains_remove"
-  ];
-
-  it("exposes the org-only tools only on the org instance", () => {
-    const orgTools = buildAdminTools(deps(ORG_WORKSPACE_ID));
-    expect(Object.keys(orgTools)).toEqual(expect.arrayContaining(orgOnly));
-
-    const wsTools = buildAdminTools(deps(3));
-    for (const key of orgOnly) {
-      expect(Object.keys(wsTools)).not.toContain(key);
-    }
-    expect(Object.keys(wsTools)).toEqual(
-      expect.arrayContaining([
-        "agents_read",
-        "agents_create",
-        "agents_update",
-        "agents_delete",
-        "agents_repin",
-        "agents_allow_channel",
-        "agents_revoke_channel",
-        "agents_regenerate_avatar",
-        "workspace_read"
-      ])
-    );
+  it("builds one set, with every tool on it", () => {
+    // There is one admin instance, so there is nothing to withhold from a
+    // second one: the domain allowlist and the registry CRUD are on the same
+    // set, and `workspace_*` is gone with the concept.
+    const tools = Object.keys(buildAdminTools(deps()));
+    expect(tools.sort()).toEqual([
+      "agents_allow_channel",
+      "agents_create",
+      "agents_delete",
+      "agents_domains_add",
+      "agents_domains_list",
+      "agents_domains_remove",
+      "agents_read",
+      "agents_regenerate_avatar",
+      "agents_repin",
+      "agents_revoke_channel",
+      "agents_update",
+      "self_set_avatar",
+      "self_set_display_name"
+    ]);
   });
 
   it("declares every tool with a handler, and leaves ask_user to core", () => {
     // Nothing here pauses for an approval: being in the admin channel is the
     // permission. `ask_user` is core's, added by the step agent.
-    const tools = buildAdminTools(deps(3));
+    const tools = buildAdminTools(deps());
     expect(tools.agents_delete.execute).toBeDefined();
     expect(tools.agents_repin.execute).toBeDefined();
     expect(tools).not.toHaveProperty("ask_user");
@@ -817,33 +758,31 @@ describe("admin tools — buildAdminTools availability", () => {
 });
 
 describe("admin tools — agents_domains", () => {
-  const orgDeps = deps(ORG_WORKSPACE_ID);
-
   it("lists empty approved domains initially", async () => {
-    const res = (await agentsDomainsList(orgDeps)) as {
+    const res = (await agentsDomainsList()) as {
       approvedDomains: string[];
     };
     expect(Array.isArray(res.approvedDomains)).toBe(true);
   });
 
   it("adds a domain and reads it back via list", async () => {
-    await agentsDomainsAdd(orgDeps, {
+    await agentsDomainsAdd({
       domain: "agents.example-radt.com"
     });
-    const res = (await agentsDomainsList(orgDeps)) as {
+    const res = (await agentsDomainsList()) as {
       approvedDomains: string[];
     };
     expect(res.approvedDomains).toContain("agents.example-radt.com");
   });
 
   it("is idempotent when adding the same domain twice", async () => {
-    await agentsDomainsAdd(orgDeps, {
+    await agentsDomainsAdd({
       domain: "idempotent.example-radt.com"
     });
-    await agentsDomainsAdd(orgDeps, {
+    await agentsDomainsAdd({
       domain: "idempotent.example-radt.com"
     });
-    const res = (await agentsDomainsList(orgDeps)) as {
+    const res = (await agentsDomainsList()) as {
       approvedDomains: string[];
     };
     const count = res.approvedDomains.filter(
@@ -853,20 +792,20 @@ describe("admin tools — agents_domains", () => {
   });
 
   it("removes a domain", async () => {
-    await agentsDomainsAdd(orgDeps, {
+    await agentsDomainsAdd({
       domain: "remove-me.example-radt.com"
     });
-    await agentsDomainsRemove(orgDeps, {
+    await agentsDomainsRemove({
       domain: "remove-me.example-radt.com"
     });
-    const res = (await agentsDomainsList(orgDeps)) as {
+    const res = (await agentsDomainsList()) as {
       approvedDomains: string[];
     };
     expect(res.approvedDomains).not.toContain("remove-me.example-radt.com");
   });
 
   it("remove is a no-op when domain is not in the list", async () => {
-    const res = await agentsDomainsRemove(orgDeps, {
+    const res = await agentsDomainsRemove({
       domain: "never-added.example-radt.com"
     });
     expect(res).toMatchObject({ ok: true });
@@ -874,7 +813,7 @@ describe("admin tools — agents_domains", () => {
 
   it("rejects adding a bare shared-infra root domain", async () => {
     for (const root of ["workers.dev", "pages.dev", "vercel.app"]) {
-      const res = (await agentsDomainsAdd(orgDeps, {
+      const res = (await agentsDomainsAdd({
         domain: root
       })) as { error: string };
       expect(res).toHaveProperty("error");
@@ -883,30 +822,17 @@ describe("admin tools — agents_domains", () => {
   });
 
   it("allows adding an account-level subdomain of a shared-infra root", async () => {
-    const res = await agentsDomainsAdd(orgDeps, {
+    const res = await agentsDomainsAdd({
       domain: "myorg.workers.dev"
     });
     expect(res).toMatchObject({ ok: true });
   });
 
   it("rejects a bare single-label domain", async () => {
-    const res = await agentsDomainsAdd(orgDeps, {
+    const res = await agentsDomainsAdd({
       domain: "localhost"
     });
     expect(res).toHaveProperty("error");
-  });
-
-  it("denies calls from a non-org workspace instance", async () => {
-    const wsInstance = deps(3);
-    expect(await agentsDomainsList(wsInstance)).toHaveProperty("error");
-  });
-});
-
-describe("admin tools — workspace_read scoping", () => {
-  it("a workspace instance reads only its own workspace", async () => {
-    const d = deps(2);
-    const denied = await workspaceRead(d, { id: 999 });
-    expect(denied).toHaveProperty("error");
   });
 });
 
@@ -916,12 +842,9 @@ const okImage = {
 };
 
 /** Tool deps with the image/store seams wired to in-memory fakes. */
-function avatarDeps(
-  wsId: number,
-  overrides: Partial<AdminToolDeps> = {}
-): AdminToolDeps {
+function avatarDeps(overrides: Partial<AdminToolDeps> = {}): AdminToolDeps {
   return {
-    ...deps(wsId),
+    ...deps(),
     generateImage: async () => okImage,
     storeIcon: async () => ({
       key: "abc123def4567890",
@@ -933,11 +856,10 @@ function avatarDeps(
 
 describe("admin tools — self_set_avatar", () => {
   it("generates, stores under the 'admin' name, and records the avatar URL", async () => {
-    const wsId = await freshWsId("tools-ws-avatar");
     await setPublicUrl("https://gw.example.com");
     const prompts: string[] = [];
     const names: string[] = [];
-    const d = avatarDeps(wsId, {
+    const d = avatarDeps({
       generateImage: async (p) => {
         prompts.push(p);
         return okImage;
@@ -953,24 +875,22 @@ describe("admin tools — self_set_avatar", () => {
     })) as { ok?: boolean; iconUrl?: string };
     expect(res.ok).toBe(true);
     expect(res.iconUrl).toBe(
-      `https://gw.example.com/icons/${wsId}/admin/abc123def4567890.jpg`
+      "https://gw.example.com/icons/admin/abc123def4567890.jpg"
     );
-    expect(prompts[0]).toContain("tools-ws-avatar");
+    expect(prompts[0]).toContain("admin assistant");
     expect(prompts[0]).toContain("blue robot");
     expect(names).toEqual(["admin"]);
-    expect(await getAdminIconUrl(wsId)).toBe(res.iconUrl);
+    expect(await getAdminIconUrl()).toBe(res.iconUrl);
   });
 
   it("errors when the gatekeeper public URL isn't known yet", async () => {
-    const wsId = await freshWsId("tools-ws-avatar-nourl");
-    const d = avatarDeps(wsId);
+    const d = avatarDeps();
     expect(await selfSetAvatar(d, {})).toHaveProperty("error");
   });
 
   it("errors when the image seams are absent", async () => {
-    const wsId = await freshWsId("tools-ws-avatar-noseam");
     await setPublicUrl("https://gw.example.com");
-    const d = deps(wsId); // no generateImage/storeIcon
+    const d = deps(); // no generateImage/storeIcon
     const res = (await selfSetAvatar(d, {})) as {
       error?: string;
     };
@@ -978,9 +898,8 @@ describe("admin tools — self_set_avatar", () => {
   });
 
   it("surfaces a friendly error when generation throws", async () => {
-    const wsId = await freshWsId("tools-ws-avatar-fail");
     await setPublicUrl("https://gw.example.com");
-    const d = avatarDeps(wsId, {
+    const d = avatarDeps({
       generateImage: async () => {
         throw new Error("model overloaded");
       }
@@ -993,47 +912,40 @@ describe("admin tools — self_set_avatar", () => {
 });
 
 describe("admin tools — self_set_display_name", () => {
-  it("records the per-workspace admin display name", async () => {
-    const wsId = await freshWsId("tools-ws-selfname");
-    const d = deps(wsId);
-    const res = (await selfSetDisplayName(d, {
+  it("records the admin display name", async () => {
+    const res = (await selfSetDisplayName({
       displayName: "  Ops Bot  "
     })) as { ok?: boolean; displayName?: string };
     expect(res.ok).toBe(true);
     expect(res.displayName).toBe("Ops Bot");
-    expect(await getAdminDisplayName(wsId)).toBe("Ops Bot");
+    expect(await getAdminDisplayName()).toBe("Ops Bot");
   });
 
   it("rejects an empty display name", async () => {
-    const wsId = await freshWsId("tools-ws-selfname-empty");
-    const d = deps(wsId);
-    expect(await selfSetDisplayName(d, { displayName: "   " })).toHaveProperty(
+    expect(await selfSetDisplayName({ displayName: "   " })).toHaveProperty(
       "error"
     );
   });
 
   it("rejects a display name carrying a channel-wide mention, either spelling", async () => {
-    const wsId = await freshWsId("tools-ws-selfname-broadcast");
-    const d = deps(wsId);
     for (const displayName of ["Ops <!channel> Bot", "Ops @here Bot"]) {
-      const res = (await selfSetDisplayName(d, { displayName })) as {
+      const res = (await selfSetDisplayName({ displayName })) as {
         error?: string;
       };
       expect(res.error).toContain("channel-wide mention");
-      expect(await getAdminDisplayName(wsId)).toBeNull();
+      expect(await getAdminDisplayName()).toBeNull();
     }
   });
 });
 
 describe("admin tools — self_* tools are always registered", () => {
   it("registers self_set_avatar and self_set_display_name with and without the image seams", () => {
-    const wsId = 3;
-    const without = buildAdminTools(deps(wsId));
+    const without = buildAdminTools(deps());
     expect(Object.keys(without)).toEqual(
       expect.arrayContaining(["self_set_avatar", "self_set_display_name"])
     );
 
-    const withSeams = buildAdminTools(avatarDeps(wsId));
+    const withSeams = buildAdminTools(avatarDeps());
     expect(Object.keys(withSeams)).toEqual(
       expect.arrayContaining(["self_set_avatar", "self_set_display_name"])
     );
@@ -1042,7 +954,6 @@ describe("admin tools — self_* tools are always registered", () => {
 
 describe("admin tools — agents_regenerate_avatar", () => {
   async function registerAgentFor(
-    wsId: number,
     name: string,
     d: AdminToolDeps
   ): Promise<void> {
@@ -1055,11 +966,10 @@ describe("admin tools — agents_regenerate_avatar", () => {
   }
 
   it("generates an avatar and sets the custom agent's iconUrl", async () => {
-    const wsId = await freshWsId("tools-ws-agent-avatar");
     await setPublicUrl("https://gw.example.com");
     const prompts: string[] = [];
     const names: string[] = [];
-    const d = avatarDeps(wsId, {
+    const d = avatarDeps({
       generateImage: async (p) => {
         prompts.push(p);
         return okImage;
@@ -1069,18 +979,19 @@ describe("admin tools — agents_regenerate_avatar", () => {
         return { key: "abc123def4567890", contentType: "image/jpeg" };
       }
     });
-    await registerAgentFor(wsId, "paint-agent", d);
+    await registerAgentFor("paint-agent", d);
 
     const res = (await agentsRegenerateAvatar(d, {
       name: "paint-agent",
       instructions: "teal owl"
     })) as { ok?: boolean; agent?: { iconUrl?: string } };
     expect(res.ok).toBe(true);
-    const expected = `https://gw.example.com/icons/${wsId}/paint-agent/abc123def4567890.jpg`;
+    const expected =
+      "https://gw.example.com/icons/paint-agent/abc123def4567890.jpg";
     expect(res.agent?.iconUrl).toBe(expected);
     expect((await getAgent("paint-agent"))?.iconUrl).toBe(expected);
     // Prompt anchors on the agent's display name, not the "admin assistant";
-    // stored under the per-agent name.
+    // stored under the agent's own name.
     expect(prompts[0]).toContain("Stubbed Agent"); // the registered displayName
     expect(prompts[0]).not.toContain("admin assistant");
     expect(prompts[0]).toContain("teal owl");
@@ -1088,18 +999,16 @@ describe("admin tools — agents_regenerate_avatar", () => {
   });
 
   it("rejects a built-in / reserved agent", async () => {
-    const wsId = await freshWsId("tools-ws-agent-avatar-builtin");
     await setPublicUrl("https://gw.example.com");
-    const d = avatarDeps(wsId);
+    const d = avatarDeps();
     expect(await agentsRegenerateAvatar(d, { name: "admin" })).toHaveProperty(
       "error"
     );
   });
 
-  it("rejects an agent that doesn't belong to this workspace", async () => {
-    const wsId = await freshWsId("tools-ws-agent-avatar-scope");
+  it("rejects an agent that is not registered", async () => {
     await setPublicUrl("https://gw.example.com");
-    const d = avatarDeps(wsId);
+    const d = avatarDeps();
     expect(
       await agentsRegenerateAvatar(d, {
         name: "nonexistent-agent"
@@ -1108,10 +1017,9 @@ describe("admin tools — agents_regenerate_avatar", () => {
   });
 
   it("errors when the image seams are absent", async () => {
-    const wsId = await freshWsId("tools-ws-agent-avatar-noseam");
     await setPublicUrl("https://gw.example.com");
-    const d = deps(wsId);
-    await registerAgentFor(wsId, "noseam-agent", d);
+    const d = deps();
+    await registerAgentFor("noseam-agent", d);
     const res = (await agentsRegenerateAvatar(d, {
       name: "noseam-agent"
     })) as { error?: string };
@@ -1119,9 +1027,8 @@ describe("admin tools — agents_regenerate_avatar", () => {
   });
 
   it("errors when the gatekeeper public URL isn't known yet", async () => {
-    const wsId = await freshWsId("tools-ws-agent-avatar-nourl");
-    const d = avatarDeps(wsId);
-    await registerAgentFor(wsId, "nourl-agent", d);
+    const d = avatarDeps();
+    await registerAgentFor("nourl-agent", d);
     expect(
       await agentsRegenerateAvatar(d, {
         name: "nourl-agent"

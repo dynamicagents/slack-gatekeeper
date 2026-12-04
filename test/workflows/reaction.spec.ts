@@ -15,7 +15,7 @@ import { registerAgent } from "@/db/models/agents";
 import {
   setPublicUrl,
   setAllowedRemoteAgentDomains
-} from "@/db/models/workspace-configs";
+} from "@/db/models/app-configs";
 import {
   createAgentTask,
   recordAgentTaskError,
@@ -207,8 +207,7 @@ async function seedPendingTask(
     a2aEndpoint: ENDPOINT,
     tenantId: "main",
     notifyOn: "mention",
-    taskDeadlineSeconds,
-    workspaceId: 0
+    taskDeadlineSeconds
   });
   await createAgentTask({
     token,

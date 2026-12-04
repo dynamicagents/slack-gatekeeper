@@ -1,23 +1,17 @@
 import { WorkflowEntrypoint } from "cloudflare:workers";
 import type { WorkflowEvent, WorkflowStep } from "cloudflare:workers";
-import { ORG_ADMIN_CHANNEL_NAME } from "@/config";
+import { ADMIN_CHANNEL_NAME } from "@/config";
 import {
   upsertSlackUser,
   markUserDeleted,
   listActiveSlackUserIds
 } from "@/db/models/users";
 import {
-  getWorkspace,
-  listWorkspaces,
-  setWorkspaceAdminChannel,
-  ORG_WORKSPACE_ID
-} from "@/db/models/workspaces";
-import {
-  addWorkspaceAdmin,
-  removeWorkspaceAdmin,
-  listWorkspaceAdminIds
-} from "@/db/models/workspace-admins";
-import { getSlackTeamId, setSlackTeamId } from "@/db/models/workspace-configs";
+  getAdminChannelId,
+  setAdminChannelId,
+  getSlackTeamId,
+  setSlackTeamId
+} from "@/db/models/app-configs";
 import {
   upsertSlackChannel,
   getSlackChannelIdByName
@@ -34,8 +28,6 @@ export interface ReconcileResult {
   channelsUpserted: number;
   usersUpserted: number;
   usersDeactivated: number;
-  adminsAdded: number;
-  adminsRemoved: number;
   /** True only when the Slack team_id anchor was pinned for the first time. */
   teamIdBootstrapped: boolean;
 }
@@ -49,18 +41,13 @@ export interface ChannelSyncResult {
   channelsUpserted: number;
 }
 
-export interface OrgChannelResult {
+export interface AdminChannelResult {
   channelId: string | null;
 }
 
 export interface UserSyncResult {
   usersUpserted: number;
   usersDeactivated: number;
-}
-
-export interface AdminMembershipSyncResult {
-  adminsAdded: number;
-  adminsRemoved: number;
 }
 
 type ReconcileWorkflowPayload = Record<string, never>;
@@ -114,30 +101,58 @@ export async function syncChannels(): Promise<ChannelSyncResult> {
 }
 
 /**
- * Resolve org admin channel from the D1 channel registry (populated by
+ * Resolve the admin channel from the D1 channel registry (populated by
  * syncChannels in the prior step). Writes only on change.
+ *
+ * Returns the channel the deployment is *actually* administered from: the name
+ * lookup when it finds one, and otherwise the id already stored. The fallback is
+ * load-bearing. The stored pointer is an id and a Slack rename keeps a channel's
+ * id, so between renaming {@link ADMIN_CHANNEL_NAME} here and renaming the
+ * channel in Slack — in either order — the name resolves to nothing while the
+ * pointer is still right. Returning `null` there would hand {@link syncUsers} an
+ * empty membership and strip every user's admin standing until the names agreed
+ * again.
+ *
+ * Never clears the pointer, for the same reason: a name that resolves to nothing
+ * is a deployment mid-rename, not an instruction to leave the agents
+ * unadministered.
  */
-export async function resolveOrgChannel(): Promise<OrgChannelResult> {
-  const org = await getWorkspace(ORG_WORKSPACE_ID);
-  const channelId = await getSlackChannelIdByName(ORG_ADMIN_CHANNEL_NAME);
-  if (channelId && channelId !== org?.adminChannelId) {
-    await setWorkspaceAdminChannel(ORG_WORKSPACE_ID, channelId);
+export async function resolveAdminChannel(): Promise<AdminChannelResult> {
+  const stored = await getAdminChannelId();
+  const byName = await getSlackChannelIdByName(ADMIN_CHANNEL_NAME);
+  if (byName && byName !== stored) {
+    await setAdminChannelId(byName);
   }
-  return { channelId: channelId ?? null };
+  return { channelId: byName ?? stored };
 }
 
-/** Sync users + owner/admin flags + deactivation sweep. */
+/**
+ * Sync users + owner/admin flags + deactivation sweep.
+ *
+ * `isOrgAdmin` is the admin channel's membership, convergently: every user in
+ * `users.list` is written with whether they are in it, so this one pass both
+ * grants and revokes, and it is what repairs a membership event the lifecycle
+ * workflow never saw. The bot is excluded from it the way the lifecycle handler
+ * skips its own join — the app being in the channel is not the app
+ * administering itself.
+ *
+ * An unresolved admin channel (`null`) would revoke everyone, so
+ * {@link resolveAdminChannel} is careful never to return one while a pointer is
+ * stored.
+ */
 export async function syncUsers(
-  orgAdminChannelId: string | null
+  adminChannelId: string | null
 ): Promise<UserSyncResult> {
   const result: UserSyncResult = {
     usersUpserted: 0,
     usersDeactivated: 0
   };
 
-  const orgAdminIds = orgAdminChannelId
-    ? await fetchChannelMemberIds(orgAdminChannelId)
+  const adminIds = adminChannelId
+    ? await fetchChannelMemberIds(adminChannelId)
     : new Set<string>();
+  const botUserId = await getBotUserId();
+  if (botUserId) adminIds.delete(botUserId);
 
   const activeBefore = await listActiveSlackUserIds();
   const seen = new Set<string>();
@@ -147,7 +162,7 @@ export async function syncUsers(
       slackUserId: u.id,
       displayName: u.displayName,
       isPrimaryOwner: u.isPrimaryOwner,
-      isOrgAdmin: orgAdminIds.has(u.id),
+      isOrgAdmin: adminIds.has(u.id),
       deleted: u.deleted
     });
     result.usersUpserted++;
@@ -157,37 +172,6 @@ export async function syncUsers(
     if (!seen.has(id)) {
       await markUserDeleted(id, true);
       result.usersDeactivated++;
-    }
-  }
-
-  return result;
-}
-
-/** Sync admin-channel membership diffs for all workspaces. */
-export async function syncAdminMemberships(): Promise<AdminMembershipSyncResult> {
-  const result: AdminMembershipSyncResult = {
-    adminsAdded: 0,
-    adminsRemoved: 0
-  };
-
-  const botUserId = await getBotUserId();
-  for (const ws of await listWorkspaces()) {
-    if (!ws.adminChannelId) continue;
-    const desired = await fetchChannelMemberIds(ws.adminChannelId);
-    if (botUserId) desired.delete(botUserId);
-    const current = await listWorkspaceAdminIds(ws.id);
-
-    for (const id of desired) {
-      if (!current.has(id)) {
-        await addWorkspaceAdmin(ws.id, id, "membership");
-        result.adminsAdded++;
-      }
-    }
-    for (const id of current) {
-      if (!desired.has(id)) {
-        await removeWorkspaceAdmin(ws.id, id);
-        result.adminsRemoved++;
-      }
     }
   }
 
@@ -207,8 +191,6 @@ export class ReconcileWorkflow extends WorkflowEntrypoint<
       channelsUpserted: 0,
       usersUpserted: 0,
       usersDeactivated: 0,
-      adminsAdded: 0,
-      adminsRemoved: 0,
       teamIdBootstrapped: false
     };
 
@@ -226,18 +208,17 @@ export class ReconcileWorkflow extends WorkflowEntrypoint<
       const channels = await step.do("sync-channels", () => syncChannels());
       result.channelsUpserted = channels.channelsUpserted;
 
-      const org = await step.do("resolve-org-channel", () =>
-        resolveOrgChannel()
+      // One step, not two: syncUsers writes each user's admin standing from
+      // this channel's membership, which is the whole of what a separate
+      // roster-diffing step used to do.
+      const admin = await step.do("resolve-admin-channel", () =>
+        resolveAdminChannel()
       );
-      const users = await step.do("sync-users", () => syncUsers(org.channelId));
+      const users = await step.do("sync-users", () =>
+        syncUsers(admin.channelId)
+      );
       result.usersUpserted = users.usersUpserted;
       result.usersDeactivated = users.usersDeactivated;
-
-      const admins = await step.do("sync-admin-memberships", () =>
-        syncAdminMemberships()
-      );
-      result.adminsAdded = admins.adminsAdded;
-      result.adminsRemoved = admins.adminsRemoved;
 
       return result;
     } catch (err) {

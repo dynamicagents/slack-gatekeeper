@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { introspectWorkflow } from "cloudflare:test";
-import { setWorkspaceAdminChannel } from "@/db/models/workspaces";
-import { setPublicUrl } from "@/db/models/workspace-configs";
+import { setPublicUrl, setAdminChannelId } from "@/db/models/app-configs";
 import { STOP_REACTION } from "@/workflows/reaction";
 import {
   dispatchMessage,
@@ -41,7 +40,7 @@ useStorageReset();
 //   handleUnreachable — covered indirectly via message.spec
 
 beforeEach(async () => {
-  await setWorkspaceAdminChannel(0, "C_ORGADMIN");
+  await setAdminChannelId("C_ORGADMIN");
   // `trigger` pins its origin once per isolate, and the storage reset clears the
   // row; every dispatch signs against it, so restate it per test.
   await setPublicUrl("https://example.com");
@@ -228,18 +227,15 @@ describe("dispatchMessage", () => {
         name: "blocked-agent",
         kind: "remote",
         a2aEndpoint: "https://notapproved.example.com/a2a",
-        tenantId: "main",
-        workspaceId: 1
+        tenantId: "main"
       },
-      workspaceId: 1,
       text: "hello",
       channelName: null,
       user: {
         slackUserId: "U1",
         displayName: null,
         isPrimaryOwner: false,
-        isOrgAdmin: false,
-        adminWorkspaces: []
+        isOrgAdmin: false
       }
     };
     const result = await dispatchMessage(makeParams(), plan);
@@ -327,8 +323,7 @@ describe("collectIfEventDrained (fan-out drain)", () => {
       kind: "remote",
       a2aEndpoint: "https://a.example.com/a2a",
       tenantId: "main",
-      notifyOn: "channel_messages",
-      workspaceId: 0
+      notifyOn: "channel_messages"
     });
   });
 

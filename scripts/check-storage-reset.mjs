@@ -14,8 +14,8 @@
 //     unsure.
 //
 // Reachability follows relative imports inside test/, so a spec inherits the
-// markers of the helpers it pulls in — `helpers/workspace.ts` writes to D1, and a
-// spec that imports it counts as touching storage even if it never says "@/db".
+// markers of the helpers it pulls in: a spec that imports a helper which reads
+// or writes D1 counts as touching storage even if it never says "@/db" itself.
 import fs from "node:fs";
 import path from "node:path";
 

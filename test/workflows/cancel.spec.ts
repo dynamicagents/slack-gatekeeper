@@ -4,7 +4,7 @@ import { registerAgent } from "@/db/models/agents";
 import {
   setPublicUrl,
   setAllowedRemoteAgentDomains
-} from "@/db/models/workspace-configs";
+} from "@/db/models/app-configs";
 import {
   createAgentTask,
   getAgentTaskByToken,
@@ -87,8 +87,7 @@ beforeEach(async () => {
     kind: "remote",
     a2aEndpoint: ENDPOINT,
     tenantId: "main",
-    notifyOn: "mention",
-    workspaceId: 0
+    notifyOn: "mention"
   });
   await setPublicUrl(ISSUER);
   await setAllowedRemoteAgentDomains(["agent.example.com"]);

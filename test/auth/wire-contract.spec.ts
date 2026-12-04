@@ -33,10 +33,9 @@ const ENDPOINT = endpointUrl(AGENT_ORIGIN);
 const ISSUER = "https://gw.example.com";
 
 const IDENTITY = {
-  key: "remote:7:analytics",
+  key: "remote:analytics",
   name: "Analytics",
-  kind: "remote",
-  workspaceId: 7
+  kind: "remote"
 };
 
 async function mint(
@@ -59,6 +58,9 @@ describe("a minted token, read back through the protocol package", () => {
     const payload = decodeJwt(await mint()) as Record<string, unknown>;
 
     expect(readTenantClaim(payload)).toBe("generic");
+    // Exactly what was minted, field for field: the identity carries the caller
+    // and nothing about how this gatekeeper is organized internally, which is
+    // what `workspaceId` leaving the contract in 0.7.0 settled.
     expect(readIdentityClaim(payload)).toEqual(IDENTITY);
   });
 

@@ -10,7 +10,6 @@ import {
   type RemoteIdentity
 } from "@/auth/agent-outbound";
 import { getAgent, type AgentRow } from "@/db/models/agents";
-import { getWorkspaceByAdminChannel } from "@/db/models/workspaces";
 import {
   getAgentTaskByToken,
   type AgentTaskRow
@@ -33,8 +32,9 @@ import {
 import { audienceFor, validateRemoteEndpoint } from "@/a2a/endpoint";
 import {
   getAllowedRemoteAgentDomains,
-  getPublicUrl
-} from "@/db/models/workspace-configs";
+  getPublicUrl,
+  isAdminChannel
+} from "@/db/models/app-configs";
 import { renderTurn, turnContextFromPayload } from "@/a2a/turn";
 import { isDmChannel } from "@/router/resolve";
 import {
@@ -51,7 +51,6 @@ export interface DispatchAgentRef {
   a2aEndpoint: string;
   /** Which agent to address at `a2aEndpoint` — see `agents.tenantId`. */
   tenantId: string;
-  workspaceId: number;
 }
 
 /**
@@ -66,7 +65,7 @@ export interface DispatchAgentRef {
  */
 export type DispatchMetadata =
   | { agentKind: "local"; tenant: BuiltinTenant }
-  | { agentKind: "remote"; tenant: string; workspaceId: number };
+  | { agentKind: "remote"; tenant: string };
 
 export interface DispatchPayload {
   /**
@@ -135,7 +134,7 @@ function base36Id(bytes: Uint8Array, length: number): string {
  */
 export async function buildDispatchId(
   eventId: string,
-  agent: Pick<DispatchAgentRef, "kind" | "workspaceId" | "name">
+  agent: Pick<DispatchAgentRef, "kind" | "name">
 ): Promise<string> {
   const input = `${eventId}:${buildAgentInstanceKey(agent)}`;
   const digest = new Uint8Array(
@@ -151,24 +150,24 @@ export async function buildDispatchId(
  * A remote agent names its Durable Object from this, so the string is durable
  * state on the *other* side of the wire: changing its shape re-keys every remote
  * agent and their per-caller memory starts empty. `kind` moving from `custom` to
- * `remote` did exactly that, once, deliberately — see `dispatch.spec.ts`, which
- * pins the format so a later edit has to be a decision rather than an accident.
+ * `remote` did exactly that, once, deliberately, and so did dropping the
+ * workspace that sat between the two halves — see `dispatch.spec.ts`, which pins
+ * the format so a later edit has to be a decision rather than an accident.
  */
 export function buildAgentInstanceKey(
-  agent: Pick<DispatchAgentRef, "kind" | "workspaceId" | "name">
+  agent: Pick<DispatchAgentRef, "kind" | "name">
 ): string {
-  return `${agent.kind}:${agent.workspaceId}:${agent.name}`;
+  return `${agent.kind}:${agent.name}`;
 }
 
 /** Canonical signed identity of the gatekeeper-agent instance calling remotely. */
 function buildRemoteIdentity(
-  agent: Pick<DispatchAgentRef, "kind" | "workspaceId" | "name">
+  agent: Pick<DispatchAgentRef, "kind" | "name">
 ): RemoteIdentity {
   return {
     key: buildAgentInstanceKey(agent),
     name: agent.name,
-    kind: agent.kind,
-    workspaceId: agent.workspaceId
+    kind: agent.kind
   };
 }
 
@@ -214,22 +213,25 @@ function isBuiltin(agent: Pick<AgentRow, "kind">): boolean {
  * The identity a built-in is dispatched as, derived from the channel the turn
  * is in — so a continuation or a cancel, which know the channel and nothing
  * about the person, reach the same instance the dispatch did. Null when the
- * channel no longer names one: an admin channel since reassigned, or a
- * non-DM handed to onboarding.
+ * channel does not name one: anything but the admin channel for the admin, and
+ * anything but a DM for onboarding.
+ *
+ * The admin's identity no longer varies by channel, but the **check still has
+ * to**: it is the second of the gatekeeper's three independent guards on the
+ * admin's tools (the router is the first, `isBuiltinIdentity` the third), and
+ * the one that refuses a continuation or a cancel aimed at the admin from
+ * somewhere that is not its channel. Returning `adminIdentity()` unconditionally
+ * would quietly retire a guard while leaving the other two looking sufficient.
  */
 async function builtinIdentity(
-  agent: Pick<DispatchAgentRef, "tenantId" | "workspaceId">,
+  agent: Pick<DispatchAgentRef, "tenantId">,
   channelId: string
 ): Promise<RemoteIdentity | null> {
   switch (agent.tenantId) {
-    case "admin": {
-      const workspace = await getWorkspaceByAdminChannel(channelId);
-      return workspace ? adminIdentity(workspace.id) : null;
-    }
+    case "admin":
+      return (await isAdminChannel(channelId)) ? adminIdentity() : null;
     case "onboarding":
-      return isDmChannel(channelId)
-        ? onboardingIdentity(channelId, agent.workspaceId)
-        : null;
+      return isDmChannel(channelId) ? onboardingIdentity(channelId) : null;
     default:
       return null;
   }
@@ -608,8 +610,7 @@ async function sendTaskContinuation(
     name: agent.name,
     kind: agent.kind,
     a2aEndpoint: agent.a2aEndpoint,
-    tenantId: agent.tenantId,
-    workspaceId: agent.workspaceId
+    tenantId: agent.tenantId
   };
   const identity = await identityFor(ref, row.channelId);
   if (!identity) {
@@ -638,8 +639,7 @@ async function sendTaskContinuation(
       ? { agentKind: "local", tenant: agent.tenantId as BuiltinTenant }
       : {
           agentKind: "remote",
-          tenant: agent.tenantId,
-          workspaceId: agent.workspaceId
+          tenant: agent.tenantId
         }) satisfies DispatchMetadata
   });
   const accept = await sendA2ARemote(

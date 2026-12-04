@@ -8,7 +8,7 @@ import { env } from "cloudflare:workers";
 import { isRecord, str } from "@/util/json";
 import { normalizeWhitespace } from "@/util/text-diff";
 import { pickDisplayName } from "@/util/slack-text";
-import { getSlackTeamId, setPublicUrl } from "@/db/models/workspace-configs";
+import { getSlackTeamId, setPublicUrl } from "@/db/models/app-configs";
 import {
   MAX_WOKEN_AGENTS,
   STOP_REACTION,

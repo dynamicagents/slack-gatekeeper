@@ -3,15 +3,14 @@ import { env } from "cloudflare:workers";
 import type { UserAuthContext } from "@/auth";
 import {
   directoryAgents,
-  directoryWorkspaces,
   directoryHealth,
   buildOnboardingTools,
   type OnboardingToolDeps
 } from "@/agents/onboarding/tools";
-import { createWorkspace } from "@/db/models/workspaces";
+import { setAdminChannelId } from "@/db/models/app-configs";
 import { registerAgent, updateAgent } from "@/db/models/agents";
 import { upsertSlackUser } from "@/db/models/users";
-import { makeAuthCtx, freshWsId } from "../../helpers/workspace";
+import { makeAuthCtx } from "../../helpers/auth";
 import { useStorageReset } from "../../helpers/storage";
 
 useStorageReset();
@@ -27,29 +26,22 @@ function deps(c: UserAuthContext | null): OnboardingToolDeps {
 }
 
 type AgentList = { agents: Array<{ name: string; kind: string }> };
-type WsList = {
-  workspaces: Array<{ id: number; adminChannelConfigured: boolean }>;
-};
 
 describe("onboarding tools — directory_read agents", () => {
-  it("shows every enabled agent to any caller, regardless of workspace", async () => {
-    const mine = await freshWsId("onb-mine");
-    const other = await freshWsId("onb-other");
+  it("shows every enabled agent to any caller", async () => {
     await registerAgent({
       name: "onb-mine-agent",
       kind: "remote",
       a2aEndpoint: "https://example.com/onb-mine",
       tenantId: "main",
-      notifyOn: "mention",
-      workspaceId: mine
+      notifyOn: "mention"
     });
     await registerAgent({
       name: "onb-other-agent",
       kind: "remote",
       a2aEndpoint: "https://example.com/onb-other",
       tenantId: "main",
-      notifyOn: "mention",
-      workspaceId: other
+      notifyOn: "mention"
     });
 
     // A plain member (admins nothing) still sees the whole directory.
@@ -59,20 +51,18 @@ describe("onboarding tools — directory_read agents", () => {
     // Built-in concierge/admin are always reachable.
     expect(names).toContain("admin");
     expect(names).toContain("onboarding");
-    // Custom agents from any workspace are routing info, not secrets.
+    // Custom agent names are routing info, not secrets.
     expect(names).toContain("onb-mine-agent");
     expect(names).toContain("onb-other-agent");
   });
 
   it("hides disabled agents", async () => {
-    const wsId = await freshWsId("onb-disabled");
     await registerAgent({
       name: "onb-disabled-agent",
       kind: "remote",
       a2aEndpoint: "https://example.com/onb-disabled",
       tenantId: "main",
-      notifyOn: "mention",
-      workspaceId: wsId
+      notifyOn: "mention"
     });
     await updateAgent("onb-disabled-agent", { enabled: false });
 
@@ -81,54 +71,40 @@ describe("onboarding tools — directory_read agents", () => {
   });
 });
 
-describe("onboarding tools — directory_read workspaces", () => {
-  it("returns only the workspaces the caller administers", async () => {
-    const a = await freshWsId("onb-ws-a");
-    await freshWsId("onb-ws-b");
-    const res = (await directoryWorkspaces(
-      deps(ctx({ adminWorkspaces: [a] }))
-    )) as WsList;
-    expect(res.workspaces.map((w) => w.id)).toEqual([a]);
-  });
-
-  it("returns nothing for an unauthenticated caller", async () => {
-    const res = (await directoryWorkspaces(deps(null))) as WsList;
-    expect(res.workspaces).toHaveLength(0);
-  });
-
-  it("an org admin sees every workspace", async () => {
-    const created = await freshWsId("onb-ws-org");
-    const res = (await directoryWorkspaces(
-      deps(ctx({ isOrgAdmin: true }))
-    )) as WsList;
-    expect(res.workspaces.map((w) => w.id)).toContain(created);
-  });
-});
-
 describe("onboarding tools — directory_read health", () => {
-  it("reports a registered user and admin-channel status", async () => {
-    const wsId = (
-      await createWorkspace({
-        name: "onb-health-ws",
-        adminChannelId: "C_HEALTH"
-      })
-    ).id;
+  type Health = {
+    registered: boolean;
+    enabledAgentCount: number;
+    administersAgents: boolean;
+    adminChannelConfigured: boolean;
+    note?: string;
+  };
+
+  it("reports a registered admin and that the admin channel is known", async () => {
+    await setAdminChannelId("C_HEALTH");
     await upsertSlackUser({
       slackUserId: "U_health",
       displayName: "Healthy"
     });
 
     const res = (await directoryHealth(
-      deps(ctx({ slackUserId: "U_health", adminWorkspaces: [wsId] }))
-    )) as {
-      registered: boolean;
-      enabledAgentCount: number;
-      administersWorkspaces: Array<{ adminChannelConfigured: boolean }>;
-    };
+      deps(ctx({ slackUserId: "U_health", isOrgAdmin: true }))
+    )) as Health;
 
     expect(res.registered).toBe(true);
     expect(res.enabledAgentCount).toBeGreaterThanOrEqual(2);
-    expect(res.administersWorkspaces[0].adminChannelConfigured).toBe(true);
+    expect(res.administersAgents).toBe(true);
+    expect(res.adminChannelConfigured).toBe(true);
+  });
+
+  it("reports a member who administers nothing, and an unresolved channel", async () => {
+    await upsertSlackUser({ slackUserId: "U_plain" });
+    const res = (await directoryHealth(
+      deps(ctx({ slackUserId: "U_plain" }))
+    )) as Health;
+    expect(res.registered).toBe(true);
+    expect(res.administersAgents).toBe(false);
+    expect(res.adminChannelConfigured).toBe(false);
   });
 
   it("reports an unregistered user with a reconcile note", async () => {
@@ -149,14 +125,14 @@ describe("onboarding tools — buildOnboardingTools", () => {
     expect(Object.keys(tools)).toEqual(["directory_read", "trigger_reconcile"]);
   });
 
-  it("directory_read scopes to the caller it resolves at the call", async () => {
+  it("directory_read reads the caller it resolves at the call", async () => {
     const tools = buildOnboardingTools(caller(null as never));
     const result = await (
       tools.directory_read as unknown as {
         execute: (args: { operation: string }) => Promise<unknown>;
       }
-    ).execute({ operation: "workspaces" });
-    expect(result).toEqual({ workspaces: [] });
+    ).execute({ operation: "health" });
+    expect(result).toMatchObject({ registered: false });
   });
 
   it("trigger_reconcile starts the workflow for anyone who can DM the concierge", async () => {

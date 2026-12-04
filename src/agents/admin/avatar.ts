@@ -8,20 +8,17 @@ export interface GeneratedImage {
 }
 
 export interface AvatarPromptInput {
-  /** The workspace this admin agent belongs to — anchors the avatar's identity. */
-  workspaceName: string;
   /** Optional extra art direction from the admin/user (style, colors, motifs). */
   instructions?: string;
 }
 
 /**
- * Compose the text-to-image prompt for an admin avatar. The workspace name grounds
- * the result in the team it represents; any caller-supplied `instructions` are
- * folded in as additional art direction.
+ * Compose the text-to-image prompt for the admin agent's own avatar. Any
+ * caller-supplied `instructions` are folded in as additional art direction.
  */
 export function buildAvatarPrompt(input: AvatarPromptInput): string {
   const base =
-    `A clean, modern square slack avatar for the "${input.workspaceName}" team's ` +
+    `A clean, modern square slack avatar for a team's Dynamic Agents ` +
     `admin assistant — a friendly, professional mascot or emblem. ` +
     `It must have a robot face or head, but not be a literal human.`;
   const direction = input.instructions?.trim();

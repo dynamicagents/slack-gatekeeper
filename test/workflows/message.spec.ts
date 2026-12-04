@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import { introspectWorkflow } from "cloudflare:test";
-import { setWorkspaceAdminChannel } from "@/db/models/workspaces";
 import { upsertSlackUser } from "@/db/models/users";
 import {
   getAgentTaskByToken,
@@ -18,8 +17,9 @@ import {
 import { getHitlForm } from "@/db/models/hitl-forms";
 import {
   setAllowedRemoteAgentDomains,
-  setPublicUrl
-} from "@/db/models/workspace-configs";
+  setPublicUrl,
+  setAdminChannelId
+} from "@/db/models/app-configs";
 import { buildAgentCard } from "@/a2a/card";
 import { AgentCard, SendMessageResponse, TaskState } from "@a2a-js/sdk";
 import { agentMessage, makeTask } from "../helpers/a2a";
@@ -54,7 +54,7 @@ describe("MessageWorkflow — built-in agents", () => {
   const ORIGIN = "https://example.com";
 
   beforeEach(async () => {
-    await setWorkspaceAdminChannel(0, "C_ORGADMIN");
+    await setAdminChannelId("C_ORGADMIN");
     // `trigger` pins its origin once per isolate, and the storage reset clears
     // the row; every dispatch signs against it, so restate it per test.
     await setPublicUrl(ORIGIN);
@@ -135,8 +135,7 @@ describe("MessageWorkflow — built-in agents", () => {
   function adminTokenFor(eventId: string): Promise<string> {
     return buildDispatchId(eventId, {
       name: ADMIN_AGENT_NAME,
-      kind: "local",
-      workspaceId: 0
+      kind: "local"
     });
   }
 
@@ -253,8 +252,7 @@ describe("MessageWorkflow — built-in agents", () => {
       // parks its own row.
       const token = await buildDispatchId(eventId, {
         name: ADMIN_AGENT_NAME,
-        kind: "local",
-        workspaceId: 0
+        kind: "local"
       });
       await eventually(
         async () =>
@@ -602,8 +600,7 @@ describe("MessageWorkflow — remote custom agents", () => {
   async function tokenFor(eventId: string): Promise<string> {
     return buildDispatchId(eventId, {
       name: AGENT_NAME,
-      kind: "remote",
-      workspaceId: 0
+      kind: "remote"
     });
   }
 

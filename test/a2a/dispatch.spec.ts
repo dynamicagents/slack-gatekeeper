@@ -39,10 +39,10 @@ import {
   type HitlFormRow
 } from "@/db/models/hitl-forms";
 import {
+  setAdminChannelId,
   setAllowedRemoteAgentDomains,
   setPublicUrl
-} from "@/db/models/workspace-configs";
-import { setWorkspaceAdminChannel } from "@/db/models/workspaces";
+} from "@/db/models/app-configs";
 import { signGatekeeperToken } from "@/auth/agent-outbound";
 import {
   AGENTS_RPC_PATH,
@@ -74,8 +74,7 @@ const user = (slackUserId: string): UserAuthContext => ({
   slackUserId,
   displayName: null,
   isPrimaryOwner: false,
-  isOrgAdmin: false,
-  adminWorkspaces: []
+  isOrgAdmin: false
 });
 
 const ENDPOINT = "https://remote.example.com/a2a";
@@ -282,7 +281,7 @@ describe("dispatchToAgent (built-in)", () => {
 
   beforeEach(async () => {
     await setPublicUrl(ORIGIN);
-    await setWorkspaceAdminChannel(0, "C_ORG");
+    await setAdminChannelId("C_ORG");
     outbound = [];
     stubOutbound(ORIGIN, () => ({ ok: true, ts: "1700.2" }));
     const routed = globalThis.fetch;
@@ -299,15 +298,13 @@ describe("dispatchToAgent (built-in)", () => {
     name: "admin",
     kind: "local" as const,
     a2aEndpoint: "http://admin.local",
-    tenantId: "admin",
-    workspaceId: 0
+    tenantId: "admin"
   };
   const ONBOARDING = {
     name: "onboarding",
     kind: "local" as const,
     a2aEndpoint: "http://onboarding.local",
-    tenantId: "onboarding",
-    workspaceId: 0
+    tenantId: "onboarding"
   };
 
   function payload(eventId: string, channelId: string, text = "ping") {
@@ -332,9 +329,9 @@ describe("dispatchToAgent (built-in)", () => {
     expect(result.taskId.length).toBeGreaterThan(0);
     expect(result.token).toBe(await buildDispatchId("Ev-admin", ADMIN));
 
-    // The task lives in the workspace's admin host, `{origin}#admin:{wsId}`.
+    // The task lives in the admin host, `{origin}#admin`.
     const host = env.AdminHost.get(
-      env.AdminHost.idFromName(scopeOf(adminIdentity(0)))
+      env.AdminHost.idFromName(scopeOf(adminIdentity()))
     );
     expect((await host.getTask(result.taskId))?.id).toBe(result.taskId);
     // Nothing left the isolate but core reading our own JWKS: the call itself
@@ -350,12 +347,12 @@ describe("dispatchToAgent (built-in)", () => {
     expect(result.kind).toBe("accepted");
     if (result.kind !== "accepted") return;
     const host = env.OnboardingHost.get(
-      env.OnboardingHost.idFromName(scopeOf(onboardingIdentity("D1", 0)))
+      env.OnboardingHost.idFromName(scopeOf(onboardingIdentity("D1")))
     );
     expect((await host.getTask(result.taskId))?.id).toBe(result.taskId);
   });
 
-  it("refuses an admin dispatch from a channel that is no workspace's admin channel", async () => {
+  it("refuses an admin dispatch from any channel but the admin channel", async () => {
     await expect(
       dispatchToAgent(ADMIN, {
         ...payload("Ev-stray", "C_NOT_ADMIN"),
@@ -368,10 +365,9 @@ describe("dispatchToAgent (built-in)", () => {
     // A remote row pointed at this origin with tenant `admin` carries a valid
     // gatekeeper token. Its identity says `remote`, which the mount refuses.
     const evil: RemoteIdentity = {
-      key: "remote:0:evil",
+      key: "remote:evil",
       name: "evil",
-      kind: "remote",
-      workspaceId: 0
+      kind: "remote"
     };
     const token = await signGatekeeperToken({
       audience: builtinEndpoint(ORIGIN),
@@ -435,8 +431,7 @@ describe("dispatchToAgent (remote)", () => {
         name: "alpha",
         kind: "remote",
         a2aEndpoint: ENDPOINT,
-        tenantId: "main",
-        workspaceId: 7
+        tenantId: "main"
       },
       {
         eventId: "Ev-alpha",
@@ -448,8 +443,7 @@ describe("dispatchToAgent (remote)", () => {
         user: user("U1"),
         metadata: {
           agentKind: "remote",
-          tenant: "main",
-          workspaceId: 7
+          tenant: "main"
         }
       }
     );
@@ -459,8 +453,7 @@ describe("dispatchToAgent (remote)", () => {
         name: "beta",
         kind: "remote",
         a2aEndpoint: ENDPOINT,
-        tenantId: "main",
-        workspaceId: 7
+        tenantId: "main"
       },
       {
         eventId: "Ev-beta",
@@ -472,8 +465,7 @@ describe("dispatchToAgent (remote)", () => {
         user: { ...user("U2"), displayName: "Grace" },
         metadata: {
           agentKind: "remote",
-          tenant: "main",
-          workspaceId: 7
+          tenant: "main"
         }
       }
     );
@@ -483,10 +475,10 @@ describe("dispatchToAgent (remote)", () => {
     expect(posts[1].authorization?.startsWith("Bearer ")).toBe(true);
     expect(posts[0].message.contextId).not.toBe(posts[1].message.contextId);
     expect(posts[0].message.contextId).toContain(
-      encodeURIComponent("remote:7:alpha")
+      encodeURIComponent("remote:alpha")
     );
     expect(posts[1].message.contextId).toContain(
-      encodeURIComponent("remote:7:beta")
+      encodeURIComponent("remote:beta")
     );
     // messageId is the deterministic dispatch id — a compact 19-char base36 hash
     // of {eventId}:{instanceKey}, so a retried dispatch is dedupable by the remote
@@ -498,15 +490,13 @@ describe("dispatchToAgent (remote)", () => {
     expect(
       await buildDispatchId("Ev-alpha", {
         name: "alpha",
-        kind: "remote",
-        workspaceId: 7
+        kind: "remote"
       })
     ).toBe(posts[0].message.messageId);
     // No structured provenance on the wire — who/where/when is inlined into the
     // turn text by the Gatekeeper. Metadata carries only routing extras.
     expect(posts[0].message.metadata).toMatchObject({
-      agentKind: "remote",
-      workspaceId: 7
+      agentKind: "remote"
     });
     expect(posts[0].message.metadata).not.toHaveProperty("provenance");
     expect(partsText(posts[0].message.parts)).toBe(
@@ -534,19 +524,17 @@ describe("dispatchToAgent (remote)", () => {
       })
     ]);
 
-    expect(payloadA.sub).toBe("remote:7:alpha");
-    expect(payloadB.sub).toBe("remote:7:beta");
+    expect(payloadA.sub).toBe("remote:alpha");
+    expect(payloadB.sub).toBe("remote:beta");
     expect(payloadA[IDENTITY_CLAIM]).toMatchObject({
-      key: "remote:7:alpha",
+      key: "remote:alpha",
       name: "alpha",
-      kind: "remote",
-      workspaceId: 7
+      kind: "remote"
     });
     expect(payloadB[IDENTITY_CLAIM]).toMatchObject({
-      key: "remote:7:beta",
+      key: "remote:beta",
       name: "beta",
-      kind: "remote",
-      workspaceId: 7
+      kind: "remote"
     });
   });
 
@@ -561,8 +549,7 @@ describe("dispatchToAgent (remote)", () => {
         name: "remote-bad",
         kind: "remote",
         a2aEndpoint: ENDPOINT,
-        tenantId: "main",
-        workspaceId: 7
+        tenantId: "main"
       },
       {
         eventId: "Ev-bad-remote",
@@ -574,8 +561,7 @@ describe("dispatchToAgent (remote)", () => {
         user: user("U1"),
         metadata: {
           agentKind: "remote",
-          tenant: "main",
-          workspaceId: 7
+          tenant: "main"
         }
       }
     );
@@ -593,8 +579,7 @@ describe("dispatchToAgent (remote)", () => {
         name: "remote-refuser",
         kind: "remote",
         a2aEndpoint: ENDPOINT,
-        tenantId: "main",
-        workspaceId: 7
+        tenantId: "main"
       },
       {
         eventId: "Ev-protocol-remote",
@@ -606,8 +591,7 @@ describe("dispatchToAgent (remote)", () => {
         user: user("U1"),
         metadata: {
           agentKind: "remote",
-          tenant: "main",
-          workspaceId: 7
+          tenant: "main"
         }
       }
     );
@@ -655,22 +639,23 @@ describe("dispatchToAgent (remote)", () => {
 });
 
 describe("buildAgentInstanceKey", () => {
-  it("is `{kind}:{workspaceId}:{name}`", () => {
+  it("is `{kind}:{name}`", () => {
     // Pinned deliberately, because this string is durable state on the *other*
     // side of the wire: it travels as `identity.key` and a remote agent names
     // its Durable Object from it. Any change to the format re-keys every remote
     // agent and their per-caller memory starts empty.
     //
-    // It changed exactly once, when `kind` went from `custom` to `remote`,
-    // which was affordable only because every agent was being re-registered for
-    // the tenant and endpoint changes in the same release. This assertion is
-    // here so the next such change is a decision rather than a discovery.
-    expect(
-      buildAgentInstanceKey({ kind: "remote", workspaceId: 7, name: "alpha" })
-    ).toBe("remote:7:alpha");
-    expect(
-      buildAgentInstanceKey({ kind: "local", workspaceId: 0, name: "admin" })
-    ).toBe("local:0:admin");
+    // It has changed twice: `kind` went from `custom` to `remote`, and the
+    // workspace segment that sat between the two halves went away with the
+    // concept. Both were deliberate, and both cost every remote agent its
+    // per-caller memory. This assertion is here so the next such change is a
+    // decision rather than a discovery.
+    expect(buildAgentInstanceKey({ kind: "remote", name: "alpha" })).toBe(
+      "remote:alpha"
+    );
+    expect(buildAgentInstanceKey({ kind: "local", name: "admin" })).toBe(
+      "local:admin"
+    );
   });
 });
 
@@ -691,8 +676,7 @@ describe("dispatchToAgent (tenant)", () => {
         name: "alpha",
         kind: "remote",
         a2aEndpoint: ENDPOINT,
-        tenantId,
-        workspaceId: 7
+        tenantId
       },
       {
         eventId: "Ev-tenant",
@@ -704,8 +688,7 @@ describe("dispatchToAgent (tenant)", () => {
         user: user("U1"),
         metadata: {
           agentKind: "remote",
-          tenant: "main",
-          workspaceId: 7
+          tenant: "main"
         }
       }
     );
@@ -768,8 +751,7 @@ describe("dispatchToAgent (tenant)", () => {
         name: "alpha",
         kind: "remote",
         a2aEndpoint: custom,
-        tenantId: "generic",
-        workspaceId: 7
+        tenantId: "generic"
       },
       {
         eventId: "Ev-path",
@@ -781,8 +763,7 @@ describe("dispatchToAgent (tenant)", () => {
         user: user("U1"),
         metadata: {
           agentKind: "remote",
-          tenant: "main",
-          workspaceId: 7
+          tenant: "main"
         }
       }
     );
@@ -811,8 +792,7 @@ describe("dispatchToAgent (tenant)", () => {
         name: "alpha",
         kind: "remote",
         a2aEndpoint: ENDPOINT,
-        tenantId: "generic",
-        workspaceId: 7
+        tenantId: "generic"
       },
       {
         eventId: "Ev-nofetch",
@@ -824,8 +804,7 @@ describe("dispatchToAgent (tenant)", () => {
         user: user("U1"),
         metadata: {
           agentKind: "remote",
-          tenant: "main",
-          workspaceId: 7
+          tenant: "main"
         }
       }
     );
@@ -856,14 +835,13 @@ describe("cancelAgentTask", () => {
     // The 🛑 used to drop only a built-in's reply while its turn ran on. Core's
     // host terminates the task's workflow and aborts the turn in flight.
     await setPublicUrl("https://gatekeeper.test");
-    await setWorkspaceAdminChannel(0, "C_ORG");
+    await setAdminChannelId("C_ORG");
     stubOutbound("https://gatekeeper.test", () => ({ ok: true, ts: "1.2" }));
     const admin = {
       name: "admin",
       kind: "local" as const,
       a2aEndpoint: "http://admin.local",
-      tenantId: "admin",
-      workspaceId: 0
+      tenantId: "admin"
     };
     const accepted = await dispatchToAgent(admin, {
       eventId: "Ev-stop",
@@ -880,7 +858,7 @@ describe("cancelAgentTask", () => {
     const out = await cancelAgentTask(admin, accepted.taskId, "C_ORG");
     expect(out.kind).toBe("canceled");
     const host = env.AdminHost.get(
-      env.AdminHost.idFromName(scopeOf(adminIdentity(0)))
+      env.AdminHost.idFromName(scopeOf(adminIdentity()))
     );
     expect((await host.getTask(accepted.taskId))?.status.state).toBe(
       TaskState.TASK_STATE_CANCELED
@@ -898,8 +876,7 @@ describe("cancelAgentTask", () => {
         name: "alpha",
         kind: "remote",
         a2aEndpoint: ENDPOINT,
-        tenantId: "main",
-        workspaceId: 7
+        tenantId: "main"
       },
       "task-9",
       "C1"
@@ -928,8 +905,7 @@ describe("timeoutAgentTask (remote continuation)", () => {
       kind: "remote",
       a2aEndpoint: ENDPOINT,
       tenantId: "main",
-      notifyOn: "mention",
-      workspaceId: 0
+      notifyOn: "mention"
     });
     await createAgentTask({
       token: TOKEN,
@@ -991,8 +967,7 @@ describe("timeoutAgentTask (remote continuation)", () => {
     // facts travel: where the agent runs, and which agent it is.
     expect(msg.metadata).toEqual({
       agentKind: "remote",
-      tenant: "main",
-      workspaceId: 0
+      tenant: "main"
     });
 
     // Accepted → the row is un-parked (awaiting-input → pending) so the resumed
@@ -1045,8 +1020,7 @@ describe("joinAgentTask (remote)", () => {
     name: "alpha",
     kind: "remote" as const,
     a2aEndpoint: ENDPOINT,
-    tenantId: "main",
-    workspaceId: 0
+    tenantId: "main"
   };
   const PAYLOAD = {
     eventId: "Ev-join",
@@ -1056,7 +1030,7 @@ describe("joinAgentTask (remote)", () => {
     threadTs: "1700.1",
     messageTs: "1700.2",
     user: user("U1"),
-    metadata: { agentKind: "remote" as const, tenant: "main", workspaceId: 0 }
+    metadata: { agentKind: "remote" as const, tenant: "main" }
   };
 
   /** The sync signals sent to the event's ReactionWorkflow. */

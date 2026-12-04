@@ -31,8 +31,7 @@ beforeEach(async () => {
     kind: "remote",
     a2aEndpoint: "https://agent.example.com/a2a",
     tenantId: "main",
-    notifyOn: "mention",
-    workspaceId: 0
+    notifyOn: "mention"
   });
 });
 
@@ -262,8 +261,7 @@ describe("agent-tasks model", () => {
         a2aEndpoint: "https://slow.example.com/a2a",
         tenantId: "main",
         notifyOn: "mention",
-        taskDeadlineSeconds: 7200,
-        workspaceId: 0
+        taskDeadlineSeconds: 7200
       });
       await createAgentTask(input("dl-live", { eventId: "EvDl" }));
       await createAgentTask(input("dl-parked", { eventId: "EvDl" }));
@@ -425,8 +423,7 @@ describe("getOpenAgentTaskInThread", () => {
       kind: "remote",
       a2aEndpoint: "https://agent.example.com/a2a",
       tenantId: "main",
-      notifyOn: "mention",
-      workspaceId: 0
+      notifyOn: "mention"
     });
     await createAgentTask(input("t-done", { replyThreadTs: "1700.1" }));
     await completeAgentTask("t-done");
