@@ -25,9 +25,8 @@ describe("agents", () => {
     // `kind` says only where an agent runs; `tenantId` says which one it is.
     // Both built-ins are `local`, and the seed spec below pins the tenants.
     expect(admin?.kind).toBe("local");
-    expect(admin?.displayName).toBe("Admin Agent");
+    expect(admin?.displayName).toBe("Agents Admin");
     expect(admin?.enabled).toBe(true);
-    expect(admin?.workspaceId).toBe(0);
 
     const onboarding = await getAgent("onboarding");
     expect(onboarding?.kind).toBe("local");
@@ -50,13 +49,13 @@ describe("agents", () => {
     // about the tenant this test is named for.
     await expect(
       env.DB.prepare(
-        "INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, task_deadline_seconds, workspace_id) VALUES ('no-tenant', 'remote', 1, 'mention', 'https://example.com/x', 3600, 0)"
+        "INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, task_deadline_seconds) VALUES ('no-tenant', 'remote', 1, 'mention', 'https://example.com/x', 3600)"
       ).run()
     ).rejects.toThrow();
 
     await expect(
       env.DB.prepare(
-        "INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('empty-tenant', 'remote', 1, 'mention', 'https://example.com/x', '', 3600, 0)"
+        "INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds) VALUES ('empty-tenant', 'remote', 1, 'mention', 'https://example.com/x', '', 3600)"
       ).run()
     ).rejects.toThrow();
   });
@@ -71,7 +70,7 @@ describe("agents", () => {
   it("resolves an agent for a mapped channel", async () => {
     // Insert a custom agent directly, then map it to a channel.
     await env.DB.prepare(
-      "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('custom-x', 'remote', 1, 'mention', 'https://example.com/custom-x', 'main', 3600, 0)"
+      "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds) VALUES ('custom-x', 'remote', 1, 'mention', 'https://example.com/custom-x', 'main', 3600)"
     ).run();
     await env.DB.prepare(
       "INSERT INTO agent_channels (channel_id, agent_name) VALUES ('C_MAP', 'custom-x')"
@@ -117,7 +116,7 @@ describe("agents.task_deadline_seconds", () => {
     // storing an hour nobody chose.
     await expect(
       env.DB.prepare(
-        "INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, workspace_id) VALUES ('no-deadline', 'remote', 1, 'mention', 'https://example.com/n', 'main', 0)"
+        "INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id) VALUES ('no-deadline', 'remote', 1, 'mention', 'https://example.com/n', 'main')"
       ).run()
     ).rejects.toThrow(/NOT NULL/i);
 
@@ -230,14 +229,14 @@ describe("agentRenderIdentity", () => {
 
     const admin = await getAgent("admin");
     expect(await agentRenderIdentity(admin!)).toEqual({
-      displayName: "Admin Agent",
+      displayName: "Agents Admin",
       iconUrl: "https://gw.example.com/icons/admin/bb.jpg"
     });
   });
 
   it("uses the row as-is for a custom agent", async () => {
     await env.DB.prepare(
-      "INSERT OR IGNORE INTO agents (name, kind, display_name, icon_url, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('custom-y', 'remote', 'Custom Y', 'https://gw.example.com/icons/custom-y/cc.jpg', 1, 'mention', 'https://example.com/y', 'main', 3600, 0)"
+      "INSERT OR IGNORE INTO agents (name, kind, display_name, icon_url, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds) VALUES ('custom-y', 'remote', 'Custom Y', 'https://gw.example.com/icons/custom-y/cc.jpg', 1, 'mention', 'https://example.com/y', 'main', 3600)"
     ).run();
     const agent = await getAgent("custom-y");
     expect(await agentRenderIdentity(agent!)).toEqual({
@@ -254,7 +253,7 @@ describe("agentRenderIdentity", () => {
     await setAdminDisplayName("Ops Bot");
     await setAdminIconUrl("https://gw.example.com/icons/admin/aa.jpg");
     await env.DB.prepare(
-      "INSERT OR IGNORE INTO agents (name, kind, display_name, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('impostor', 'remote', 'Impostor', 1, 'mention', 'https://impostor.example.com/a2a', 'admin', 3600, 0)"
+      "INSERT OR IGNORE INTO agents (name, kind, display_name, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds) VALUES ('impostor', 'remote', 'Impostor', 1, 'mention', 'https://impostor.example.com/a2a', 'admin', 3600)"
     ).run();
     const agent = await getAgent("impostor");
     expect(agent?.tenantId).toBe("admin");
@@ -268,7 +267,7 @@ describe("agentRenderIdentity", () => {
     await setAdminDisplayName("Ops Bot");
     await setAdminIconUrl("https://gw.example.com/icons/admin/aa.jpg");
     await env.DB.prepare(
-      "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('custom-w', 'remote', 1, 'mention', 'https://example.com/w', 'main', 3600, 0)"
+      "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds) VALUES ('custom-w', 'remote', 1, 'mention', 'https://example.com/w', 'main', 3600)"
     ).run();
     const agent = await getAgent("custom-w");
     expect(await agentRenderIdentity(agent!)).toEqual({
@@ -279,7 +278,7 @@ describe("agentRenderIdentity", () => {
 
   it("falls back to the machine name when an agent has no display name", async () => {
     await env.DB.prepare(
-      "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('custom-z', 'remote', 1, 'mention', 'https://example.com/z', 'main', 3600, 0)"
+      "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds) VALUES ('custom-z', 'remote', 1, 'mention', 'https://example.com/z', 'main', 3600)"
     ).run();
     const agent = await getAgent("custom-z");
     expect(await agentRenderIdentity(agent!)).toEqual({

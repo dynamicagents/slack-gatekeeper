@@ -143,15 +143,12 @@ and migrations in `migrations/` (drizzle-generated; `npm run db:generate`).
 
 | Table               | Purpose                                                                                                                                                            |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `workspaces`        | Unread. The workspaces that preceded one admin channel; dropped by a later migration                                                                               |
 | `slack_users`       | Slack user profiles and permission flags — `is_org_admin` is admin-channel membership, written by the lifecycle workflow and by reconcile                          |
 | `slack_channels`    | Channel ids and names seen by the gatekeeper                                                                                                                       |
-| `workspace_admins`  | Unread. Superseded by `slack_users.is_org_admin`, which is the same membership; dropped by a later migration                                                       |
 | `agents`            | The agent registry — kind (`local`/`remote`), tenant, endpoint, card signing pin, `notify_on`, `task_deadline_seconds` (per-agent reply budget, 1 hour by default) |
 | `agent_channels`    | Which agents are allowed on which channels                                                                                                                         |
 | `agent_tasks`       | Correlation rows tying an A2A task back to its Slack message                                                                                                       |
 | `hitl_forms`        | Human-in-the-loop prompts: the form asked, its answers, each person's progress through a paged form, and its TTL                                                   |
-| `hitl_requests`     | Superseded by `hitl_forms` and no longer read; dropped by a later migration                                                                                        |
 | `workspace_configs` | The deployment's key/value config — team anchor, public URL, admin channel, agent domains, the admin's own name and avatar (`src/db/models/app-configs.ts`)        |
 
 Per-agent conversation history and memory are **not** in D1 — a built-in's live in

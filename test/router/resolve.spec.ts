@@ -20,13 +20,13 @@ beforeEach(async () => {
 
   // Custom agents: weather is mention-only, sales is a channel_messages co-worker.
   await env.DB.prepare(
-    "INSERT OR IGNORE INTO agents (name, kind, enabled, workspace_id, a2a_endpoint, tenant_id, notify_on, task_deadline_seconds) VALUES ('weather','remote',1,0,'https://example.com/weather','main','mention',3600)"
+    "INSERT OR IGNORE INTO agents (name, kind, enabled, a2a_endpoint, tenant_id, notify_on, task_deadline_seconds) VALUES ('weather','remote',1,'https://example.com/weather','main','mention',3600)"
   ).run();
   await env.DB.prepare(
-    "INSERT OR IGNORE INTO agents (name, kind, enabled, workspace_id, a2a_endpoint, tenant_id, notify_on, task_deadline_seconds) VALUES ('sales','remote',1,0,'https://example.com/sales','main','channel_messages',3600)"
+    "INSERT OR IGNORE INTO agents (name, kind, enabled, a2a_endpoint, tenant_id, notify_on, task_deadline_seconds) VALUES ('sales','remote',1,'https://example.com/sales','main','channel_messages',3600)"
   ).run();
   await env.DB.prepare(
-    "INSERT OR IGNORE INTO agents (name, kind, enabled, workspace_id, a2a_endpoint, tenant_id, notify_on, task_deadline_seconds) VALUES ('off','remote',0,0,'https://example.com/off','main','channel_messages',3600)"
+    "INSERT OR IGNORE INTO agents (name, kind, enabled, a2a_endpoint, tenant_id, notify_on, task_deadline_seconds) VALUES ('off','remote',0,'https://example.com/off','main','channel_messages',3600)"
   ).run();
 
   // C_WEATHER → weather (mention) only. C_MULTI → weather + sales.
@@ -71,7 +71,7 @@ describe("resolveTargets — built-in context routing", () => {
     const t = await resolveTargets({ channelId: "C_ADMIN", text: "hi" });
     const admin = t.find((x) => x.agent.name === "admin");
     expect(admin?.agent.iconUrl ?? null).toBeNull();
-    expect(admin?.agent.displayName).toBe("Admin Agent");
+    expect(admin?.agent.displayName).toBe("Agents Admin");
   });
 
   it("a DM always includes onboarding (DM is an implicit mention)", async () => {

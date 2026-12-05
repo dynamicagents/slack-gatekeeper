@@ -1,4 +1,4 @@
-import { eq, sql, and } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { getDb } from "../client";
 import * as schema from "../schema";
 import { sanitizeDisplayName } from "@/util/slack-text";
@@ -7,17 +7,8 @@ import { sanitizeDisplayName } from "@/util/slack-text";
  * The deployment's key/value configuration store — one scope, because there is
  * one deployment: a Worker is bound to a single Slack workspace for good (see
  * `anchorTeamId`), and the gatekeeper no longer partitions anything below it.
- *
- * The table it writes is still `workspace_configs`, whose primary key is
- * `(workspace_id, key)`. Nothing scopes by that column any more, so every write
- * here names {@link CONFIG_SCOPE} and every read matches it; the column, and
- * this constant with it, are dropped by the migration that rebuilds the table as
- * a key/value store. Keeping the column satisfied rather than removing it now is
- * what lets this release deploy over the live Worker: migrations are applied
- * before the new code is published, so the schema either release runs against
- * has to suit both.
+ * The table, `workspace_configs`, is keyed by `key` alone.
  */
-const CONFIG_SCOPE = 0;
 
 // ---------------------------------------------------------------------------
 // Key namespaces
@@ -103,12 +94,9 @@ export async function setConfig(key: string, value: string): Promise<void> {
   const db = getDb();
   await db
     .insert(schema.workspaceConfigs)
-    .values({ workspaceId: CONFIG_SCOPE, key, value })
+    .values({ key, value })
     .onConflictDoUpdate({
-      target: [
-        schema.workspaceConfigs.workspaceId,
-        schema.workspaceConfigs.key
-      ],
+      target: schema.workspaceConfigs.key,
       set: { value, updatedAt: sql`(unixepoch())` }
     });
 }
@@ -122,12 +110,7 @@ export async function getConfig(key: string): Promise<string | null> {
   const rows = await db
     .select({ value: schema.workspaceConfigs.value })
     .from(schema.workspaceConfigs)
-    .where(
-      and(
-        eq(schema.workspaceConfigs.workspaceId, CONFIG_SCOPE),
-        eq(schema.workspaceConfigs.key, key)
-      )
-    )
+    .where(eq(schema.workspaceConfigs.key, key))
     .limit(1);
   return rows[0]?.value ?? null;
 }
@@ -140,12 +123,7 @@ export async function unsetConfig(key: string): Promise<void> {
   const db = getDb();
   await db
     .delete(schema.workspaceConfigs)
-    .where(
-      and(
-        eq(schema.workspaceConfigs.workspaceId, CONFIG_SCOPE),
-        eq(schema.workspaceConfigs.key, key)
-      )
-    );
+    .where(eq(schema.workspaceConfigs.key, key));
 }
 
 // ---------------------------------------------------------------------------

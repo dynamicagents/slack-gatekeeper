@@ -769,7 +769,7 @@ describe("handleRemoteAgentNotification — a built-in's callback", () => {
     );
 
     expect(posts).toHaveLength(1);
-    expect(posts[0].username).toBe("Admin Agent");
+    expect(posts[0].username).toBe("Agents Admin");
     expect(posts[0].icon_url).toBeUndefined();
   });
 

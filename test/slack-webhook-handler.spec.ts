@@ -70,7 +70,7 @@ function spyDedupingWorkflow(binding: Parameters<typeof spyWorkflow>[0]) {
 // and still fires the message/reaction workflows (app_mention, edits, plain msgs).
 beforeEach(async () => {
   await env.DB.prepare(
-    "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('wf-c1', 'remote', 1, 'channel_messages', 'https://example.com/wf-c1', 'main', 3600, 0)"
+    "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds) VALUES ('wf-c1', 'remote', 1, 'channel_messages', 'https://example.com/wf-c1', 'main', 3600)"
   ).run();
   await env.DB.prepare(
     "INSERT OR IGNORE INTO agent_channels (channel_id, agent_name) VALUES ('C1', 'wf-c1')"
@@ -227,10 +227,10 @@ describe("fan-out limit", () => {
   beforeEach(async () => {
     const reversed = [...seeded].reverse();
     await env.DB.prepare(
-      `INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ${reversed
+      `INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds) VALUES ${reversed
         .map(
           (name) =>
-            `('${name}','remote',1,'channel_messages','https://example.com/${name}','main',3600,0)`
+            `('${name}','remote',1,'channel_messages','https://example.com/${name}','main',3600)`
         )
         .join(",")}`
     ).run();
@@ -926,7 +926,7 @@ describe("lifecycle events", () => {
   it("wakes a mention-only agent when its name appears in prevText of a message_deleted", async () => {
     // Register a mention-only agent named "del-agent" on channel C1.
     await env.DB.prepare(
-      "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('del-agent', 'remote', 1, 'mention', 'https://example.com/del-agent', 'main', 3600, 0)"
+      "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds) VALUES ('del-agent', 'remote', 1, 'mention', 'https://example.com/del-agent', 'main', 3600)"
     ).run();
     await env.DB.prepare(
       "INSERT OR IGNORE INTO agent_channels (channel_id, agent_name) VALUES ('C1', 'del-agent')"
@@ -962,7 +962,7 @@ describe("lifecycle events", () => {
   it("does not wake a mention-only agent when its name appears in neither text nor prevText of a message_deleted", async () => {
     // Register a mention-only agent named "quiet-agent" on channel C1.
     await env.DB.prepare(
-      "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('quiet-agent', 'remote', 1, 'mention', 'https://example.com/quiet-agent', 'main', 3600, 0)"
+      "INSERT OR IGNORE INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds) VALUES ('quiet-agent', 'remote', 1, 'mention', 'https://example.com/quiet-agent', 'main', 3600)"
     ).run();
     await env.DB.prepare(
       "INSERT OR IGNORE INTO agent_channels (channel_id, agent_name) VALUES ('C1', 'quiet-agent')"
