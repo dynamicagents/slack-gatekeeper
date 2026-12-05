@@ -16,28 +16,6 @@ const timestamp = (name: string) =>
     .default(sql`(unixepoch())`);
 
 /**
- * Workspaces — logical sub-orgs, each mapped to a Slack admin channel.
- *
- * **Nothing reads or writes this table.** The product has one admin channel, in
- * `workspace_configs` under `admin_channel_id`, and one registry; the two
- * workspaces that existed were collapsed into it. The rows are left here for the
- * same reason `hitl_requests` is: a migration that drops a table runs *before*
- * the Worker that stopped reading it is published, so the drop is a later
- * release's, not this one's. Until then they are also the record of which
- * channel the retired admin answered in.
- *
- * `id` was OUR id (never a Slack team id): a plain INTEGER PRIMARY KEY, i.e. the
- * SQLite rowid, with `0` seeded explicitly so new rows auto-allocated from 1.
- */
-export const workspaces = sqliteTable("workspaces", {
-  id: integer("id").primaryKey(),
-  name: text("name").notNull(),
-  adminChannelId: text("admin_channel_id").unique(),
-  createdAt: timestamp("created_at"),
-  updatedAt: timestamp("updated_at")
-});
-
-/**
  * Global Slack user registry, keyed by the stable Slack user id (`U…`).
  *
  * `isPrimaryOwner` is authoritative from `users.list` (reconcile), and a
@@ -78,36 +56,6 @@ export const slackChannels = sqliteTable(
     updatedAt: timestamp("updated_at")
   },
   (t) => [index("idx_slack_channels_name").on(t.name)]
-);
-
-/**
- * Workspace admins — one row per (workspace, user).
- *
- * **Nothing reads or writes this table.** Administering the agents is membership
- * of the one admin channel, and that is `slack_users.is_org_admin`, which
- * reconcile already derived from the same membership — so this join table said
- * the same thing twice. Dropped by the same later release as `workspaces`, and
- * until then it is the list of who administered the retired workspace and so who
- * may want inviting to the channel that survived.
- */
-export const workspaceAdmins = sqliteTable(
-  "workspace_admins",
-  {
-    workspaceId: integer("workspace_id")
-      .notNull()
-      .references(() => workspaces.id),
-    slackUserId: text("slack_user_id")
-      .notNull()
-      .references(() => slackUsers.slackUserId),
-    source: text("source", { enum: ["membership", "bootstrap"] })
-      .notNull()
-      .default("membership"),
-    createdAt: timestamp("created_at")
-  },
-  (t) => [
-    primaryKey({ columns: [t.workspaceId, t.slackUserId] }),
-    index("idx_ws_admins_user").on(t.slackUserId)
-  ]
 );
 
 /**
@@ -171,18 +119,10 @@ export const agents = sqliteTable(
     // path that forgets this column fails loudly instead of quietly storing an
     // hour. Rows that predate the column were backfilled once, by 0021's rebuild.
     taskDeadlineSeconds: integer("task_deadline_seconds").notNull(),
-    // Unread. Every agent is in the one registry the one admin manages; this
-    // column is written with a constant (`LEGACY_WORKSPACE_ID` in
-    // `src/db/models/agents.ts`) only because it is `NOT NULL`, and the
-    // migration that drops it rebuilds this table. Its index goes with it.
-    workspaceId: integer("workspace_id")
-      .notNull()
-      .references(() => workspaces.id),
     createdAt: timestamp("created_at"),
     updatedAt: timestamp("updated_at")
   },
   (t) => [
-    index("idx_agents_workspace_id").on(t.workspaceId),
     check("agents_name_lowercase", sql`${t.name} = lower(${t.name})`),
     // "Required" enforced by the database, not by every insert remembering.
     // `NOT NULL` alone would still accept `''`, which is the sentinel this
@@ -199,8 +139,6 @@ export const agentChannels = sqliteTable(
     agentName: text("agent_name")
       .notNull()
       .references(() => agents.name),
-    // Unread, like `agents.workspace_id`, and dropped by the same migration.
-    workspaceId: integer("workspace_id").references(() => workspaces.id),
     createdAt: timestamp("created_at")
   },
   (t) => [
@@ -297,7 +235,7 @@ export const agentTasks = sqliteTable(
     startedBy: text("started_by").notNull(),
     // `pending` until a terminal callback posts (or classifies no-reply) and marks
     // it `completed`. `awaiting-input` is the parked state while a human-in-the-loop
-    // prompt is open (see `hitl_requests`): the row is non-terminal (so the fan-out
+    // prompt is open (see `hitl_forms`): the row is non-terminal (so the fan-out
     // stays undrained and 🛑 still cancels) but every `pending`-conditional mutator
     // is a safe no-op until `resumeFromInput` flips it back to `pending`.
     // `canceled` is the other terminal state: a stop was issued and honored to the
@@ -330,49 +268,6 @@ export const agentTasks = sqliteTable(
     // Drain check: every task leaving the pending set asks "any sibling left for
     // this event?", so this runs N+1 times per fan-out — the table's hottest read.
     index("idx_agent_tasks_event_id").on(t.eventId)
-  ]
-);
-
-/**
- * The table HITL prompts lived in before a prompt held a form. Nothing reads or
- * writes it: the Worker live while the migration that created `hitl_forms` runs
- * still does, so it is dropped by a later migration, not that one.
- */
-export const hitlRequests = sqliteTable(
-  "hitl_requests",
-  {
-    requestId: text("request_id").primaryKey(),
-    token: text("token").notNull(),
-    taskId: text("task_id"),
-    contextId: text("context_id").notNull(),
-    agentName: text("agent_name")
-      .notNull()
-      .references(() => agents.name),
-    channelId: text("channel_id").notNull(),
-    threadTs: text("thread_ts"),
-    slackMessageTs: text("slack_message_ts"),
-    requestKind: text("request_kind", {
-      enum: ["approval", "choice"]
-    }).notNull(),
-    promptText: text("prompt_text").notNull(),
-    optionsJson: text("options_json"),
-    allowFreeform: integer("allow_freeform").notNull().default(0),
-    status: text("status", {
-      enum: ["awaiting", "answered", "expired", "canceled"]
-    })
-      .notNull()
-      .default("awaiting"),
-    answeredBy: text("answered_by"),
-    answeredOptionId: text("answered_option_id"),
-    answerText: text("answer_text"),
-    createdAt: timestamp("created_at"),
-    deadlineAt: integer("deadline_at").notNull(),
-    answeredAt: integer("answered_at")
-  },
-  (t) => [
-    index("idx_hitl_requests_token").on(t.token),
-    index("idx_hitl_requests_status_deadline").on(t.status, t.deadlineAt),
-    index("idx_hitl_requests_created_at").on(t.createdAt)
   ]
 );
 
@@ -463,26 +358,19 @@ export const hitlForms = sqliteTable(
  * agent's own name and avatar. The value column is NOT NULL: absence of a key is
  * represented by no row, not a null.
  *
- * The composite PK `(workspace_id, key)` let each workspace hold its own value
- * for a key. Nothing scopes by it now — `src/db/models/app-configs.ts` writes
- * and reads one scope — and the migration that drops the column rebuilds this
- * table keyed by `key` alone. That migration is a later release's, for the
- * reason given on `workspaces`.
+ * Keyed by `key` alone: there is one deployment, bound to one Slack workspace,
+ * so there is one value per key. The name is that Slack workspace's, the only
+ * sense of "workspace" left here. Migration 0025 rebuilt the table from the
+ * `(workspace_id, key)` it had while the gatekeeper partitioned itself into
+ * workspaces of its own.
  *
  * System keys (written only by internal code) are exported from
  * `src/db/models/app-configs.ts` under `SystemConfigKeys`; ad-hoc
  * admin/operator keys live alongside them without coupling the schema.
  */
-export const workspaceConfigs = sqliteTable(
-  "workspace_configs",
-  {
-    workspaceId: integer("workspace_id")
-      .notNull()
-      .references(() => workspaces.id),
-    key: text("key").notNull(),
-    value: text("value").notNull(),
-    createdAt: timestamp("created_at"),
-    updatedAt: timestamp("updated_at")
-  },
-  (t) => [primaryKey({ columns: [t.workspaceId, t.key] })]
-);
+export const workspaceConfigs = sqliteTable("workspace_configs", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+  createdAt: timestamp("created_at"),
+  updatedAt: timestamp("updated_at")
+});

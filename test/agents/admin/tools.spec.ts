@@ -1,5 +1,4 @@
 import { describe, it, expect } from "vitest";
-import { env } from "cloudflare:workers";
 import {
   agentsRead,
   agentsCreate,
@@ -198,41 +197,6 @@ describe("admin tools — agents_create / agents_read", () => {
         channelId: "C_ADMIN_CH"
       })
     ).toHaveProperty("error");
-  });
-
-  it("reads and writes every registered agent, whatever registered it", async () => {
-    // The point of the collapse: an agent row the admin could not previously
-    // see — one a second workspace's admin instance had registered — is now
-    // readable and writable like any other. Seeded straight into the registry,
-    // as that instance would have left it: workspace row and all, since D1
-    // enforces the foreign key this release still carries.
-    await env.DB.prepare(
-      "INSERT OR IGNORE INTO workspaces (id, name) VALUES (1, 'ws1')"
-    ).run();
-    await env.DB.prepare(
-      "INSERT INTO agents (name, kind, enabled, notify_on, a2a_endpoint, tenant_id, task_deadline_seconds, workspace_id) VALUES ('legacy-ws1-agent', 'remote', 1, 'mention', 'https://example.com/legacy', 'main', 3600, 1)"
-    ).run();
-
-    const read = (await agentsRead({ name: "legacy-ws1-agent" })) as {
-      agents: Array<{ name: string }>;
-    };
-    expect(read.agents.map((a) => a.name)).toEqual(["legacy-ws1-agent"]);
-
-    const listed = (await agentsRead({})) as {
-      agents: Array<{ name: string }>;
-    };
-    expect(listed.agents.map((a) => a.name)).toContain("legacy-ws1-agent");
-
-    expect(
-      await agentsUpdate(deps(), {
-        name: "legacy-ws1-agent",
-        notifyOn: "channel_messages"
-      })
-    ).toHaveProperty("ok", true);
-    expect(await agentsDelete({ name: "legacy-ws1-agent" })).toHaveProperty(
-      "ok",
-      true
-    );
   });
 });
 

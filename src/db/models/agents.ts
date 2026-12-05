@@ -5,19 +5,6 @@ import { getAdminDisplayName, getAdminIconUrl } from "./app-configs";
 import { sanitizeDisplayName } from "@/util/slack-text";
 import { DEFAULT_TASK_DEADLINE_SECONDS } from "@/config";
 
-/**
- * What `agents.workspace_id` and `agent_channels.workspace_id` are written with.
- *
- * Both columns are `NOT NULL` and nothing reads either one: the gatekeeper has a
- * single scope, and the migration that drops them rebuilds both tables. Until
- * then every insert names this, because a schema change and the code that stops
- * needing it cannot land in the same deploy — migrations are applied before the
- * new Worker is published, so the live one has to tolerate the new schema.
- *
- * Delete this with those columns, not before.
- */
-const LEGACY_WORKSPACE_ID = 0;
-
 export type AgentRow = typeof schema.agents.$inferSelect;
 /**
  * Where an agent runs: `local` is one of this Worker's own core tenants (see
@@ -108,7 +95,6 @@ export async function registerAgent(
       // chose.
       taskDeadlineSeconds:
         input.taskDeadlineSeconds ?? DEFAULT_TASK_DEADLINE_SECONDS,
-      workspaceId: LEGACY_WORKSPACE_ID,
       cardSigningJku: input.cardSigningJku ?? null,
       cardSigningKid: input.cardSigningKid ?? null
     })
@@ -126,8 +112,7 @@ export async function attachAgentChannel(input: {
     .insert(schema.agentChannels)
     .values({
       agentName: input.agentName,
-      channelId: input.channelId,
-      workspaceId: LEGACY_WORKSPACE_ID
+      channelId: input.channelId
     })
     .onConflictDoNothing();
 }
@@ -307,7 +292,7 @@ export async function updateAgent(
 
 /**
  * Delete an agent and everything that references it. `agents.name` is the FK
- * parent of `agent_channels`, `agent_tasks`, `hitl_forms` and `hitl_requests`, all declared
+ * parent of `agent_channels`, `agent_tasks` and `hitl_forms`, all declared
  * `ON DELETE no action` — and D1 *does* enforce foreign keys, so every child
  * has to go first or the parent delete is rejected outright.
  *
@@ -323,9 +308,6 @@ export async function unregisterAgent(name: string): Promise<void> {
       .where(eq(schema.agentChannels.agentName, name)),
     db.delete(schema.agentTasks).where(eq(schema.agentTasks.agentName, name)),
     db.delete(schema.hitlForms).where(eq(schema.hitlForms.agentName, name)),
-    db
-      .delete(schema.hitlRequests)
-      .where(eq(schema.hitlRequests.agentName, name)),
     db.delete(schema.agents).where(eq(schema.agents.name, name))
   ]);
 }
