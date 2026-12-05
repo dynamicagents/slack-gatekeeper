@@ -143,7 +143,7 @@ export interface AgentRenderIdentity {
  * cannot be edited through the admin tools; the name and avatar it chooses for
  * itself are config values instead (written by `self_set_avatar` /
  * `self_set_display_name`). Reading the row directly renders it as the seeded
- * "Admin Agent" with no avatar, so every path that posts as an agent must come
+ * "Agents Admin" with no avatar, so every path that posts as an agent must come
  * through here.
  */
 export async function agentRenderIdentity(

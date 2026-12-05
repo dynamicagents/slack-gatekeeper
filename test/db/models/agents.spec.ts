@@ -25,7 +25,7 @@ describe("agents", () => {
     // `kind` says only where an agent runs; `tenantId` says which one it is.
     // Both built-ins are `local`, and the seed spec below pins the tenants.
     expect(admin?.kind).toBe("local");
-    expect(admin?.displayName).toBe("Admin Agent");
+    expect(admin?.displayName).toBe("Agents Admin");
     expect(admin?.enabled).toBe(true);
 
     const onboarding = await getAgent("onboarding");
@@ -229,7 +229,7 @@ describe("agentRenderIdentity", () => {
 
     const admin = await getAgent("admin");
     expect(await agentRenderIdentity(admin!)).toEqual({
-      displayName: "Admin Agent",
+      displayName: "Agents Admin",
       iconUrl: "https://gw.example.com/icons/admin/bb.jpg"
     });
   });

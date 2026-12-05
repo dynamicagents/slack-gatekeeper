@@ -6,12 +6,18 @@
 -- This one does NOT tolerate the Worker it deploys over, and that is accepted,
 -- not overlooked. The release before it stopped reading these tables but still
 -- names the columns: every config read filters on `workspace_configs.workspace_id
--- = 0`, and every agent and channel insert writes `workspace_id`. Between this
+-- = 0`, and every read or write of `agents` names `workspace_id`. Between this
 -- migration and the new Worker going live, and for as long after it as a Durable
--- Object keeps its old code, those statements fail. Making them tolerate this
--- schema would take a third, code-only release. For one Slack workspace, retried
--- Slack events and retried Workflow steps, a window measured in seconds is
--- cheaper than that. Merge it at a quiet time, with no task pending.
+-- Object keeps its old code, those statements fail.
+--
+-- That costs any Slack message posted in the gap, and it is lost, not retried.
+-- The webhook acknowledges a message before it looks up which agents it wakes,
+-- so the lookup fails after Slack has its 200 and before any Workflow exists to
+-- retry it. Nobody is told: the message just gets no reply. The gap is the
+-- `wrangler deploy` step, 11 to 12 seconds in the deploys before this one.
+-- Making the old statements tolerate this schema would take a third, code-only
+-- release, and for one Slack workspace a dozen seconds is cheaper than that.
+-- Merge it when nobody is posting, with no task pending.
 --
 -- Nothing here can be dropped on its own. `workspaces` is the FK parent of
 -- `agents`, `agent_channels`, `workspace_configs` and `workspace_admins`, so the

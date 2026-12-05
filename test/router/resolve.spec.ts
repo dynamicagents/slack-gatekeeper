@@ -71,7 +71,7 @@ describe("resolveTargets — built-in context routing", () => {
     const t = await resolveTargets({ channelId: "C_ADMIN", text: "hi" });
     const admin = t.find((x) => x.agent.name === "admin");
     expect(admin?.agent.iconUrl ?? null).toBeNull();
-    expect(admin?.agent.displayName).toBe("Admin Agent");
+    expect(admin?.agent.displayName).toBe("Agents Admin");
   });
 
   it("a DM always includes onboarding (DM is an implicit mention)", async () => {
